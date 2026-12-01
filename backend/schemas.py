@@ -280,6 +280,7 @@ class IncidentCreate(BaseModel):
     location_desc: Optional[str] = None
     severity: str = "High"
     network_id: Optional[int] = None
+    complaint_id: Optional[int] = None
 
 
 class IncidentResponse(BaseModel):

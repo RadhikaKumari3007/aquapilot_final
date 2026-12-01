@@ -74,6 +74,16 @@ class AquaPilotApp {
       leafletOverlayGroups: {},
       leafletBounds: {},
       leafletNetworkKey: {},
+      authNotifInitialized: false,
+      authNotifKnownIds: new Set(),
+      authNotifSeenIds: new Set(JSON.parse(sessionStorage.getItem("aquapilot_auth_seen_cmps") || "[]")),
+      authNotifComplaints: [],
+      engNotifInitializedFor: null,
+      engNotifKnownIds: new Set(),
+      engNotifSeenIds: new Set(),
+      investigatingComplaintId: null,
+      investigatingComplaintCode: null,
+      authSessionExpiredNotified: false,
     };
 
     this.init();
@@ -91,6 +101,7 @@ class AquaPilotApp {
     this.bindIncidentEvents();
     this.bindComplaintEvents();
     this.bindEngineerEvents();
+    this.bindNotificationEvents();
     this.bindPerformanceEvents();
     this.initCharts();
 
@@ -100,6 +111,17 @@ class AquaPilotApp {
 
     // Start runtime live synchronization loop (polls every 2.5s for live updates)
     this.startRuntimeLiveSync();
+
+    // Immediately refresh active portal data when returning to this browser tab
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && this.state.currentPortal === "authority") {
+        this.loadComplaints(true);
+        this.loadIncidents(true);
+        this.loadWorkOrders(true);
+      } else if (!document.hidden && this.state.currentPortal === "engineer") {
+        this.loadEngineerPortalData(true);
+      }
+    });
 
     // Health poll every 10 seconds
     setInterval(() => this.checkBackendHealth(), 10000);
@@ -145,15 +167,21 @@ class AquaPilotApp {
   checkInitialSession() {
     const savedUser = sessionStorage.getItem("aquapilot_user");
     const savedPortal = sessionStorage.getItem("aquapilot_portal");
-    if (savedUser && savedPortal) {
+    const savedToken = sessionStorage.getItem("aquapilot_token");
+    if (savedUser && savedPortal && savedToken) {
       try {
         const parsed = JSON.parse(savedUser);
+        this.state.authToken = savedToken;
         this.setSession(parsed, savedPortal, false);
         return;
       } catch (e) {
         console.warn("Invalid session cache:", e);
       }
     }
+    sessionStorage.removeItem("aquapilot_user");
+    sessionStorage.removeItem("aquapilot_portal");
+    sessionStorage.removeItem("aquapilot_token");
+    this.state.authToken = null;
     // Default to portal login screen if not authenticated
     this.showLoginPortal();
   }
@@ -220,6 +248,22 @@ class AquaPilotApp {
     return hdrs;
   }
 
+  _handleUnauthorized(msg = "Session expired or server restarted. Please sign in again.") {
+    sessionStorage.removeItem("aquapilot_user");
+    sessionStorage.removeItem("aquapilot_portal");
+    sessionStorage.removeItem("aquapilot_token");
+    this.state.authToken = null;
+    this.state.currentUser = null;
+    this.state.currentPortal = null;
+    this.state.authNotifInitialized = false;
+    this.state.engNotifInitializedFor = null;
+    this.showLoginPortal();
+    if (!this.state.authSessionExpiredNotified) {
+      this.state.authSessionExpiredNotified = true;
+      this.showToast(msg, "warning");
+    }
+  }
+
   logout() {
     sessionStorage.removeItem("aquapilot_user");
     sessionStorage.removeItem("aquapilot_portal");
@@ -227,6 +271,8 @@ class AquaPilotApp {
     this.state.authToken = null;
     this.state.currentUser = null;
     this.state.currentPortal = null;
+    this.state.authNotifInitialized = false;
+    this.state.engNotifInitializedFor = null;
     this.showLoginPortal();
     this.showToast("Logged out successfully.", "info");
   }
@@ -251,6 +297,7 @@ class AquaPilotApp {
 
       const data = await res.json();
       if (data.success) {
+        this.state.authSessionExpiredNotified = false;
         if (data.access_token) {
           this.state.authToken = data.access_token;
           sessionStorage.setItem("aquapilot_token", data.access_token);
@@ -364,6 +411,7 @@ class AquaPilotApp {
         this.checkBackendHealth();
         this.loadActiveNetwork();
         this.loadIncidents();
+        this.loadComplaints();
         this.loadWorkOrders();
         this.showToast("Data refreshed from digital twin backend.", "info");
       });
@@ -1505,7 +1553,12 @@ class AquaPilotApp {
   }
 
   populatePipeSelect(pipes) {
-    const fill = (selectEl, defaultFirst = true) => {
+    const burstSel = document.getElementById("burstPipeSelect");
+    const decSel = document.getElementById("decisionPipeSelect");
+    const prevBurstVal = (burstSel && burstSel.value) || this.state.activeScenarioPipe || "";
+    const prevDecVal = (decSel && decSel.value) || this.state.activeScenarioPipe || "";
+
+    const fill = (selectEl, prevVal = "", defaultFirst = true) => {
       if (!selectEl) return;
       selectEl.innerHTML = '<option value="">Select a target pipe...</option>';
       if (Array.isArray(pipes)) {
@@ -1515,17 +1568,16 @@ class AquaPilotApp {
           opt.textContent = `Pipe ${p.id} (${p.start_node} → ${p.end_node}, D=${p.diameter_mm || p.diameter}mm)`;
           selectEl.appendChild(opt);
         });
-        if (defaultFirst && pipes.length > 0) {
+        const hasPrev = prevVal && Array.from(selectEl.options).some((o) => o.value === prevVal);
+        if (hasPrev) {
+          selectEl.value = prevVal;
+        } else if (defaultFirst && pipes.length > 0) {
           selectEl.selectedIndex = 1;
         }
       }
     };
-    fill(document.getElementById("burstPipeSelect"), true);
-    const decSel = document.getElementById("decisionPipeSelect");
-    fill(decSel, true);
-    if (decSel && this.state.activeScenarioPipe) {
-      decSel.value = this.state.activeScenarioPipe;
-    }
+    fill(burstSel, prevBurstVal, true);
+    fill(decSel, prevDecVal, true);
   }
 
   createNeighbourhoodCanvasLayer(elements, nodeLatLngMap, worldBounds, isGeo) {
@@ -3082,6 +3134,10 @@ class AquaPilotApp {
           // Immediately update monitoring data, charts, and GIS maps
           await this.fetchReadings();
           await this.loadNetworkElements();
+          const burstSelAfter = document.getElementById("burstPipeSelect");
+          if (burstSelAfter) burstSelAfter.value = targetPipe;
+          const decSelAfter = document.getElementById("decisionPipeSelect");
+          if (decSelAfter) decSelAfter.value = targetPipe;
         } catch (err) {
           this.showToast(`Burst injection error: ${err.message}`, "error");
         } finally {
@@ -3359,6 +3415,8 @@ class AquaPilotApp {
     if (approveBtn) {
       approveBtn.addEventListener("click", async () => {
         const pipe = this.state.activeScenarioPipe || "P1";
+        const linkedComplaintId = this.state.investigatingComplaintId || null;
+        const linkedComplaintCode = this.state.investigatingComplaintCode || null;
         try {
           const res = await fetch(`${this.apiBase}/api/incidents`, {
             method: "POST",
@@ -3367,11 +3425,20 @@ class AquaPilotApp {
               suspected_pipe: pipe,
               location_desc: `District 4 Arterial corridor (Pipe ${pipe})`,
               severity: "Critical",
+              complaint_id: linkedComplaintId,
             }),
           });
           const incident = await res.json();
-          this.showToast(`Incident ${incident.incident_code} generated and escalated to Municipal Authority!`, "success");
+          if (linkedComplaintId) {
+            this.state.investigatingComplaintId = null;
+            this.state.investigatingComplaintCode = null;
+          }
+          const linkNote = linkedComplaintCode ? ` Linked to ${linkedComplaintCode}.` : "";
+          this.showToast(`Incident ${incident.incident_code} generated and escalated to Municipal Authority!${linkNote}`, "success");
           await this.loadIncidents();
+          if (typeof this.loadComplaints === "function") {
+            await this.loadComplaints(true);
+          }
           this.switchSection("incidents");
         } catch (err) {
           this.showToast("Failed to create incident", "error");
@@ -3644,6 +3711,9 @@ class AquaPilotApp {
       await this.loadWorkOrders();
       await this.loadIncidents();
       await this.loadEngineers();
+      if (typeof this.loadComplaints === "function") {
+        await this.loadComplaints(true);
+      }
       this.switchSection("engineers");
     } catch (err) {
       this.showToast("Failed to dispatch work order", "error");
@@ -3704,6 +3774,10 @@ class AquaPilotApp {
       const res = await fetch(`${this.apiBase}/api/admin/complaints?${params.toString()}`, {
         headers: this.authHeaders(),
       });
+      if (res.status === 401) {
+        this._handleUnauthorized();
+        return;
+      }
       if (!res.ok) return;
       const data = await res.json();
       this.state.complaintSummary = data.summary || {};
@@ -3746,6 +3820,26 @@ class AquaPilotApp {
       }
 
       this.renderComplaintsTable(this.state.complaints);
+
+      // Keep top-right Authority notification bell updated even when table filters are active
+      const hasTableFilter = Boolean(
+        (cat && cat !== "All") || (st && st !== "All") || (prio && prio !== "All") || dFrom || dTo || q
+      );
+      if (hasTableFilter) {
+        try {
+          const allRes = await fetch(`${this.apiBase}/api/admin/complaints`, { headers: this.authHeaders() });
+          if (allRes.ok) {
+            const allData = await allRes.json();
+            this.updateAuthorityNotifications(allData.complaints || [], silent);
+          } else {
+            this.updateAuthorityNotifications(this.state.complaints, silent);
+          }
+        } catch (errAll) {
+          this.updateAuthorityNotifications(this.state.complaints, silent);
+        }
+      } else {
+        this.updateAuthorityNotifications(this.state.complaints, silent);
+      }
 
       if (this.state.networkElements) {
         if (document.getElementById("networkMap")) {
@@ -3798,6 +3892,10 @@ class AquaPilotApp {
       const res = await fetch(`${this.apiBase}/api/admin/complaints/${complaintId}`, {
         headers: this.authHeaders(),
       });
+      if (res.status === 401) {
+        this._handleUnauthorized();
+        return;
+      }
       if (!res.ok) {
         this.showToast("Failed to load complaint details.", "error");
         return;
@@ -3847,11 +3945,6 @@ class AquaPilotApp {
     } else {
       photoWrap.style.display = "none";
     }
-
-    const nearby = d.nearby_complaints || [];
-    document.getElementById("cmpDetailNearbyList").innerHTML = nearby.length
-      ? nearby.map((n) => `<div>• <strong>${this.escapeHtml(n.complaint_code)}</strong> (${n.distance_m}m) — ${this.escapeHtml(n.category_label)} [${this.escapeHtml(n.status)}] <button class="btn btn-sm btn-outline" style="padding:1px 6px;font-size:10px;" onclick="app.selectComplaint(${n.id})">Open</button></div>`).join("")
-      : "No other complaints within 750 m.";
 
     const inv = d.investigation || {};
     const limBanner = document.getElementById("cmpDetailLimitationBanner");
@@ -4052,20 +4145,31 @@ class AquaPilotApp {
   }
 
   inspectPipeInBurst(pipeId) {
+    this.state.investigatingComplaintId = this.state.selectedComplaintId || null;
+    this.state.investigatingComplaintCode =
+      (this.state.selectedComplaintDetail && this.state.selectedComplaintDetail.complaint_code) || null;
+    this.state.activeScenarioPipe = pipeId;
     const sel = document.getElementById("burstPipeSelect");
     if (sel) sel.value = pipeId;
+    const decSel = document.getElementById("decisionPipeSelect");
+    if (decSel) decSel.value = pipeId;
     this.switchSection("burst");
-    this.showToast(`Selected candidate Pipe ${pipeId} in Burst Detection (click 'Inject Simulated Burst' only if confirmed for simulation).`, "info");
+    const cmpNote = this.state.investigatingComplaintCode ? ` Linked to ${this.state.investigatingComplaintCode}.` : "";
+    this.showToast(`Selected candidate Pipe ${pipeId} in Burst Detection (click 'Inject Simulated Burst' only if confirmed for simulation).${cmpNote}`, "info");
   }
 
   evaluatePipeInDecision(pipeId) {
+    this.state.investigatingComplaintId = this.state.selectedComplaintId || null;
+    this.state.investigatingComplaintCode =
+      (this.state.selectedComplaintDetail && this.state.selectedComplaintDetail.complaint_code) || null;
     const decSel = document.getElementById("decisionPipeSelect");
     if (decSel) decSel.value = pipeId;
     this.state.activeScenarioPipe = pipeId;
     const targetBadge = document.getElementById("decisionTargetPipe");
     if (targetBadge) targetBadge.textContent = `Pipe ${pipeId}`;
     this.switchSection("decision");
-    this.showToast(`Loaded candidate Pipe ${pipeId} into Decision Arena for isolation analysis.`, "info");
+    const cmpNote = this.state.investigatingComplaintCode ? ` Linked to ${this.state.investigatingComplaintCode}.` : "";
+    this.showToast(`Loaded candidate Pipe ${pipeId} into Decision Arena for isolation analysis.${cmpNote}`, "info");
   }
 
   // ==========================================
@@ -4088,6 +4192,10 @@ class AquaPilotApp {
           document.getElementById("verificationStatusBadge").className = "badge badge-success ml-2";
           document.getElementById("verificationDetails").textContent = `Hydraulic simulation verified ${data.pressure_recovery_pct}% pressure restoration. All critical facilities protected under normal operational tolerances.`;
           await this.loadNetworkElements();
+          await this.loadIncidents();
+          if (typeof this.loadComplaints === "function") {
+            await this.loadComplaints(true);
+          }
           this.showToast("Post-repair recovery verification passed!", "success");
         } catch (err) {
           this.showToast("Verification failed", "error");
@@ -4308,7 +4416,7 @@ class AquaPilotApp {
   // ==========================================
   // Field Engineer Response Hub Controller
   // ==========================================
-  async loadEngineerPortalData() {
+  async loadEngineerPortalData(silent = false) {
     if (!this.state.currentUser || this.state.currentPortal !== "engineer") return;
     try {
       const res = await fetch(`${this.apiBase}/api/engineers/${this.state.currentUser.id}/work-orders`);
@@ -4316,9 +4424,10 @@ class AquaPilotApp {
         this.state.engineerWorkOrders = await res.json();
         this.updateEngineerKpis(this.state.engineerWorkOrders);
         this.renderEngineerOrders(this.state.engineerWorkOrders, this.state.engineerFilter);
+        this.updateEngineerNotifications(this.state.engineerWorkOrders, Boolean(silent));
       }
     } catch (err) {
-      console.warn("Failed to load engineer work orders:", err);
+      if (!silent) console.warn("Failed to load engineer work orders:", err);
     }
   }
 
@@ -4485,7 +4594,7 @@ class AquaPilotApp {
       }
 
       return `
-        <div class="engineer-order-card">
+        <div class="engineer-order-card" id="engOrderCard_${wo.id}">
           <div class="engineer-order-header">
             <div>
               <span class="order-code-badge">${wo.order_code}</span>
@@ -4631,6 +4740,255 @@ class AquaPilotApp {
     );
     if (notes === null) return; // User cancelled
     this.advanceEngineerOrder(woId, "Completed", notes);
+  }
+
+  // ==========================================
+  // Top-Right Notification Bell Controllers
+  // ==========================================
+  bindNotificationEvents() {
+    const authBell = document.getElementById("authNotifBellBtn");
+    const authDrop = document.getElementById("authNotifDropdown");
+    const authWrap = document.getElementById("authNotifWrapper");
+    const authMark = document.getElementById("authNotifMarkSeenBtn");
+    const authViewAll = document.getElementById("authNotifViewAllBtn");
+
+    if (authBell && authDrop) {
+      authBell.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const isOpen = authDrop.style.display === "block";
+        authDrop.style.display = isOpen ? "none" : "block";
+        if (!isOpen) this.loadComplaints(true);
+      });
+    }
+    if (authMark) {
+      authMark.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const allIds = (this.state.authNotifComplaints || []).map((c) => Number(c.id));
+        this.markAuthorityNotificationsSeen(allIds);
+      });
+    }
+    if (authViewAll && authDrop) {
+      authViewAll.addEventListener("click", () => {
+        authDrop.style.display = "none";
+        this.switchSection("complaints");
+      });
+    }
+
+    const engBell = document.getElementById("engNotifBellBtn");
+    const engDrop = document.getElementById("engNotifDropdown");
+    const engWrap = document.getElementById("engNotifWrapper");
+    const engMark = document.getElementById("engNotifMarkSeenBtn");
+
+    if (engBell && engDrop) {
+      engBell.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const isOpen = engDrop.style.display === "block";
+        engDrop.style.display = isOpen ? "none" : "block";
+        if (!isOpen) this.loadEngineerPortalData(true);
+      });
+    }
+    if (engMark) {
+      engMark.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const allIds = (this.state.engineerWorkOrders || []).map((w) => Number(w.id));
+        this.markEngineerNotificationsSeen(allIds);
+      });
+    }
+
+    document.addEventListener("click", (e) => {
+      if (authDrop && authWrap && !authWrap.contains(e.target)) {
+        authDrop.style.display = "none";
+      }
+      if (engDrop && engWrap && !engWrap.contains(e.target)) {
+        engDrop.style.display = "none";
+      }
+    });
+  }
+
+  markAuthorityNotificationsSeen(ids) {
+    (ids || []).forEach((id) => this.state.authNotifSeenIds.add(Number(id)));
+    sessionStorage.setItem(
+      "aquapilot_auth_seen_cmps",
+      JSON.stringify(Array.from(this.state.authNotifSeenIds))
+    );
+    this.updateAuthorityNotifications(this.state.authNotifComplaints || [], true);
+  }
+
+  updateAuthorityNotifications(complaints, silent = false) {
+    const list = Array.isArray(complaints) ? complaints : [];
+    this.state.authNotifComplaints = list;
+
+    const newArrivals = [];
+    if (this.state.authNotifInitialized) {
+      list.forEach((c) => {
+        if (!this.state.authNotifKnownIds.has(Number(c.id))) {
+          newArrivals.push(c);
+        }
+      });
+    }
+    list.forEach((c) => this.state.authNotifKnownIds.add(Number(c.id)));
+    this.state.authNotifInitialized = true;
+
+    if (newArrivals.length > 0 && silent) {
+      const latest = newArrivals[0];
+      this.showToast(
+        `🔔 New citizen complaint filed: ${latest.complaint_code} (${latest.category_label || latest.category})`,
+        latest.priority === "High" ? "warning" : "info"
+      );
+    }
+
+    const sorted = [...list].sort((a, b) => Number(b.id) - Number(a.id));
+    const isUnread = (c) => !this.state.authNotifSeenIds.has(Number(c.id)) && c.status !== "Closed" && c.status !== "Resolved";
+    const unreadCount = sorted.filter(isUnread).length;
+
+    const badge = document.getElementById("authNotifBadge");
+    const bellBtn = document.getElementById("authNotifBellBtn");
+    if (badge) {
+      badge.textContent = unreadCount > 99 ? "99+" : String(unreadCount);
+      badge.style.display = unreadCount > 0 ? "inline-block" : "none";
+    }
+    if (bellBtn) {
+      bellBtn.classList.toggle("has-unread", unreadCount > 0);
+    }
+
+    const listEl = document.getElementById("authNotifList");
+    if (!listEl) return;
+    if (!sorted.length) {
+      listEl.innerHTML = '<div class="notif-empty">No citizen complaints recorded yet.</div>';
+      return;
+    }
+
+    listEl.innerHTML = sorted.slice(0, 20).map((c) => {
+      const unread = isUnread(c);
+      const prioCls = c.priority === "High" ? "badge-critical" : (c.priority === "Medium" ? "badge-warning" : "badge-info");
+      const timeTxt = c.created_at ? new Date(c.created_at).toLocaleString() : "";
+      return `
+        <div class="notif-item ${unread ? "unread" : ""}" data-cmp-id="${c.id}">
+          <div class="notif-item-top">
+            <strong>${unread ? "🔴 " : ""}${this.escapeHtml(c.complaint_code)}</strong>
+            <span class="badge ${prioCls}" style="font-size:10px;">${this.escapeHtml(c.priority)}</span>
+          </div>
+          <div>${this.escapeHtml(c.category_label || c.category)}</div>
+          <div class="notif-item-meta">📍 ${this.escapeHtml(c.address_text || `${Number(c.latitude).toFixed(4)}, ${Number(c.longitude).toFixed(4)}`)} &bull; ${this.escapeHtml(c.status)} &bull; ${this.escapeHtml(timeTxt)}</div>
+        </div>
+      `;
+    }).join("");
+
+    listEl.querySelectorAll(".notif-item").forEach((el) => {
+      el.addEventListener("click", () => {
+        const cid = Number(el.getAttribute("data-cmp-id"));
+        this.markAuthorityNotificationsSeen([cid]);
+        const drop = document.getElementById("authNotifDropdown");
+        if (drop) drop.style.display = "none";
+        this.switchSection("complaints");
+        setTimeout(() => this.selectComplaint(cid), 120);
+      });
+    });
+  }
+
+  _engSeenStorageKey() {
+    const engId = this.state.currentUser ? this.state.currentUser.id : "0";
+    return `aquapilot_eng_seen_wo_${engId}`;
+  }
+
+  markEngineerNotificationsSeen(ids) {
+    (ids || []).forEach((id) => this.state.engNotifSeenIds.add(Number(id)));
+    sessionStorage.setItem(
+      this._engSeenStorageKey(),
+      JSON.stringify(Array.from(this.state.engNotifSeenIds))
+    );
+    this.updateEngineerNotifications(this.state.engineerWorkOrders || [], true);
+  }
+
+  updateEngineerNotifications(orders, silent = false) {
+    if (!this.state.currentUser) return;
+    const engId = String(this.state.currentUser.id);
+    if (this.state.engNotifInitializedFor !== engId) {
+      this.state.engNotifInitializedFor = engId;
+      this.state.engNotifKnownIds = new Set((orders || []).map((w) => Number(w.id)));
+      try {
+        this.state.engNotifSeenIds = new Set(JSON.parse(sessionStorage.getItem(this._engSeenStorageKey()) || "[]"));
+      } catch (e) {
+        this.state.engNotifSeenIds = new Set();
+      }
+    } else {
+      const newWos = [];
+      (orders || []).forEach((w) => {
+        if (!this.state.engNotifKnownIds.has(Number(w.id))) {
+          newWos.push(w);
+          this.state.engNotifKnownIds.add(Number(w.id));
+        }
+      });
+      if (newWos.length > 0 && silent) {
+        const latest = newWos[0];
+        this.showToast(
+          `🔔 New work order assigned: ${latest.order_code} (Pipe ${latest.suspected_pipe})`,
+          "warning"
+        );
+      }
+    }
+
+    const sorted = [...(orders || [])].sort((a, b) => Number(b.id) - Number(a.id));
+    const isUnread = (w) => {
+      if (this.state.engNotifSeenIds.has(Number(w.id))) return false;
+      return !["Completed", "Resolved", "Verified and Closed", "Closed"].includes(w.status);
+    };
+    const unreadCount = sorted.filter(isUnread).length;
+
+    const badge = document.getElementById("engNotifBadge");
+    const bellBtn = document.getElementById("engNotifBellBtn");
+    if (badge) {
+      badge.textContent = unreadCount > 99 ? "99+" : String(unreadCount);
+      badge.style.display = unreadCount > 0 ? "inline-block" : "none";
+    }
+    if (bellBtn) {
+      bellBtn.classList.toggle("has-unread", unreadCount > 0);
+    }
+
+    const listEl = document.getElementById("engNotifList");
+    if (!listEl) return;
+    if (!sorted.length) {
+      listEl.innerHTML = '<div class="notif-empty">No work orders currently assigned to you.</div>';
+      return;
+    }
+
+    listEl.innerHTML = sorted.slice(0, 20).map((wo) => {
+      const unread = isUnread(wo);
+      const prioCls = (wo.priority === "Critical" || wo.priority === "High") ? "badge-critical" : "badge-warning";
+      const timeTxt = wo.assigned_at || wo.created_at ? new Date(wo.assigned_at || wo.created_at).toLocaleString() : "";
+      return `
+        <div class="notif-item ${unread ? "unread" : ""}" data-wo-id="${wo.id}">
+          <div class="notif-item-top">
+            <strong>${unread ? "🔔 " : ""}${this.escapeHtml(wo.order_code)} &bull; Pipe ${this.escapeHtml(wo.suspected_pipe)}</strong>
+            <span class="badge ${prioCls}" style="font-size:10px;">${this.escapeHtml(wo.priority)}</span>
+          </div>
+          <div>${wo.complaint_code ? `Complaint ${this.escapeHtml(wo.complaint_code)} · ` : ""}Incident INC-${wo.incident_id} (${this.escapeHtml(wo.status)})</div>
+          <div class="notif-item-meta">${wo.location_desc ? `📍 ${this.escapeHtml(wo.location_desc)} &bull; ` : ""}${this.escapeHtml(timeTxt)}</div>
+        </div>
+      `;
+    }).join("");
+
+    listEl.querySelectorAll(".notif-item").forEach((el) => {
+      el.addEventListener("click", () => {
+        const woid = Number(el.getAttribute("data-wo-id"));
+        this.markEngineerNotificationsSeen([woid]);
+        const drop = document.getElementById("engNotifDropdown");
+        if (drop) drop.style.display = "none";
+        // Ensure All filter is active so the card is visible and scroll smoothly to it
+        const allFilterBtn = document.querySelector('.eng-filter-btn[data-filter="all"]');
+        if (allFilterBtn && this.state.engineerFilter !== "all") {
+          allFilterBtn.click();
+        }
+        setTimeout(() => {
+          const card = document.getElementById(`engOrderCard_${woid}`);
+          if (card) {
+            card.scrollIntoView({ behavior: "smooth", block: "center" });
+            card.style.boxShadow = "0 0 0 3px #0284c7";
+            setTimeout(() => { card.style.boxShadow = ""; }, 2200);
+          }
+        }, 60);
+      });
+    });
   }
 
   // ==========================================

@@ -12,15 +12,43 @@ import hmac
 import json
 import os
 import secrets
+from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
 from fastapi import Depends, HTTPException, Request, status
 
-_RUNTIME_SECRET = secrets.token_hex(32)
+_SECRET_FILE = Path(__file__).resolve().parent / "data" / ".auth_secret"
+_RUNTIME_SECRET_CACHE: Optional[str] = None
+
+
+def _get_or_create_persistent_secret() -> str:
+    """Loads or persists a local runtime HMAC secret so uvicorn reloads don't invalidate active tokens."""
+    global _RUNTIME_SECRET_CACHE
+    if _RUNTIME_SECRET_CACHE:
+        return _RUNTIME_SECRET_CACHE
+    try:
+        if _SECRET_FILE.exists():
+            stored = _SECRET_FILE.read_text(encoding="utf-8").strip()
+            if len(stored) >= 32:
+                _RUNTIME_SECRET_CACHE = stored
+                return stored
+        _SECRET_FILE.parent.mkdir(parents=True, exist_ok=True)
+        generated = secrets.token_hex(32)
+        _SECRET_FILE.write_text(generated, encoding="utf-8")
+        try:
+            os.chmod(_SECRET_FILE, 0o600)
+        except OSError:
+            pass
+        _RUNTIME_SECRET_CACHE = generated
+        return generated
+    except OSError:
+        _RUNTIME_SECRET_CACHE = secrets.token_hex(32)
+        return _RUNTIME_SECRET_CACHE
 
 
 def _get_auth_secret() -> bytes:
-    secret = (os.getenv("AQUAPILOT_AUTH_SECRET") or "").strip() or _RUNTIME_SECRET
+    env_secret = (os.getenv("AQUAPILOT_AUTH_SECRET") or "").strip()
+    secret = env_secret or _get_or_create_persistent_secret()
     return secret.encode("utf-8")
 
 

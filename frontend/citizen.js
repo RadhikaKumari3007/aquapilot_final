@@ -23,11 +23,14 @@ class CitizenPortal {
     this.initMap();
     this.setCoords(this.defaultLat, this.defaultLon, false);
 
-    // Support direct ?track=CMP-... query param
+    // Support direct ?track=CMP-... or ?tab=track query params
     const params = new URLSearchParams(window.location.search);
     const trackCode = params.get("track");
+    const tabParam = params.get("tab");
     if (trackCode) {
       document.getElementById("trackComplaintCode").value = trackCode;
+      this.switchTab("track");
+    } else if (tabParam === "track") {
       this.switchTab("track");
     }
   }

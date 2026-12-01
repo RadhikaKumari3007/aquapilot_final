@@ -4,6 +4,7 @@ __pycache__/
 *.sqlite
 *.db
 backend/data/*.db
+backend/data/.auth_secret
 backend/uploads/*
 !backend/uploads/.gitkeep
 venv/

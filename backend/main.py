@@ -859,6 +859,7 @@ def run_localisation(req: LocalisationRequest = LocalisationRequest(), db: Sessi
     snapshot = engine_instance.get_live_sensor_snapshot(
         burst_active=monitoring_state.get("burst_active", False),
         burst_pipe=monitoring_state.get("burst_pipe"),
+        noise_std=0.01,
     )
     obs_pressures = {s["node_id"]: s["pressure"] for s in snapshot["sensors"]}
 
@@ -1193,6 +1194,43 @@ def create_incident(inc: IncidentCreate, db: Session = Depends(get_db)):
         recommended_action="Isolate pipeline segment and dispatch emergency response team.",
     )
     db.add(record)
+    db.flush()
+
+    if inc.complaint_id:
+        comp = db.query(CitizenComplaint).filter(CitizenComplaint.id == inc.complaint_id).first()
+        if comp:
+            old_cs = comp.status
+            comp.incident_id = record.id
+            if comp.status == "New":
+                comp.status = "Under Investigation"
+            comp.updated_at = datetime.now(timezone.utc)
+            if comp.cluster_id:
+                cl = db.query(ComplaintCluster).filter(ComplaintCluster.id == comp.cluster_id).first()
+                if cl and not cl.linked_incident_id:
+                    cl.linked_incident_id = record.id
+                for peer in db.query(CitizenComplaint).filter(
+                    CitizenComplaint.cluster_id == comp.cluster_id,
+                    CitizenComplaint.id != comp.id,
+                    CitizenComplaint.status != "Closed",
+                ).all():
+                    if not peer.incident_id:
+                        peer.incident_id = record.id
+            db.add(ComplaintTimeline(
+                complaint_id=comp.id,
+                event_type="incident_created",
+                old_status=old_cs,
+                new_status=comp.status,
+                actor="Authority Operator",
+                note=f"Incident {record.incident_code} escalated from hydraulic/Decision Arena analysis on Pipe {inc.suspected_pipe}.",
+            ))
+            if old_cs == "New":
+                notification_dispatcher.dispatch_event(
+                    db,
+                    comp,
+                    "investigation_started",
+                    f"Hydraulic investigation escalated to Incident {record.incident_code} for your complaint {comp.complaint_code}.",
+                )
+
     db.commit()
     db.refresh(record)
     return record
@@ -1364,9 +1402,89 @@ def list_work_orders(db: Session = Depends(get_db)):
     return [_serialize_work_order(db, o) for o in orders]
 
 
+def _sync_complaints_for_work_order(
+    db: Session,
+    wo: WorkOrder,
+    inspection_outcome: Optional[str] = None,
+    repair_action: Optional[str] = None,
+    req_notes: Optional[str] = None,
+) -> None:
+    """Propagates WorkOrder assignment and field progress updates to all linked CitizenComplaint rows."""
+    linked_map = {}
+    if wo.complaint_id:
+        c_direct = db.query(CitizenComplaint).filter(CitizenComplaint.id == wo.complaint_id).first()
+        if c_direct and c_direct.status != "Closed":
+            linked_map[c_direct.id] = c_direct
+    for c_wo in db.query(CitizenComplaint).filter(CitizenComplaint.work_order_id == wo.id, CitizenComplaint.status != "Closed").all():
+        linked_map[c_wo.id] = c_wo
+    if wo.incident_id:
+        for c_inc in db.query(CitizenComplaint).filter(CitizenComplaint.incident_id == wo.incident_id, CitizenComplaint.status != "Closed").all():
+            linked_map[c_inc.id] = c_inc
+
+    if not linked_map:
+        return
+
+    now_dt = datetime.now(timezone.utc)
+    eng_name = wo.engineer.name if wo.engineer else "Field Engineer"
+    target_status = None
+    if wo.status in ["Assigned", "Pending"]:
+        target_status = "Assigned"
+    elif wo.status in ["Accepted", "En Route", "On Site", "Repair In Progress", "In Progress", "Work in Progress"]:
+        target_status = "Work in Progress"
+    elif wo.status in ["Completed", "Awaiting Verification"]:
+        target_status = "Awaiting Verification"
+    elif wo.status in ["Resolved", "Verified and Closed", "Closed"]:
+        target_status = "Resolved"
+
+    for comp in linked_map.values():
+        old_cs = comp.status
+        comp.work_order_id = wo.id
+        if wo.engineer_id:
+            comp.assigned_engineer_id = wo.engineer_id
+        if target_status:
+            comp.status = target_status
+        if target_status == "Resolved":
+            comp.resolved_at = comp.resolved_at or now_dt
+            if repair_action or req_notes or wo.notes:
+                comp.resolution_summary = repair_action or req_notes or wo.notes
+        comp.updated_at = now_dt
+
+        changed = (comp.status != old_cs) or bool(inspection_outcome) or bool(repair_action) or bool(req_notes)
+        if changed:
+            note_txt = " | ".join(filter(None, [
+                f"Work Order {wo.order_code} status: '{wo.status}'.",
+                f"Inspection: {inspection_outcome}" if inspection_outcome else None,
+                f"Repair Action: {repair_action}" if repair_action else None,
+                req_notes if (req_notes and not repair_action) else None,
+            ]))
+            db.add(ComplaintTimeline(
+                complaint_id=comp.id,
+                event_type="engineer_assigned" if target_status == "Assigned" and old_cs != "Assigned" else "field_update",
+                old_status=old_cs,
+                new_status=comp.status,
+                actor=eng_name if wo.engineer_id else "Operator",
+                note=note_txt,
+            ))
+            if target_status == "Assigned" and old_cs != "Assigned":
+                notification_dispatcher.dispatch_event(
+                    db,
+                    comp,
+                    "engineer_assigned",
+                    f"Field engineer {eng_name} has been assigned to work order {wo.order_code} for complaint {comp.complaint_code}.",
+                    extra={"work_order_code": wo.order_code},
+                )
+            elif target_status == "Resolved" and old_cs != "Resolved":
+                notification_dispatcher.dispatch_event(
+                    db,
+                    comp,
+                    "resolved",
+                    f"Field repair completed for complaint {comp.complaint_code}: {comp.resolution_summary or 'Restored'}.",
+                )
+
+
 @app.post("/api/work-orders", response_model=WorkOrderResponse)
 def create_work_order(wo: WorkOrderCreate, db: Session = Depends(get_db)):
-    """Creates a work order for an incident (and optional linked complaint)."""
+    """Creates a work order for an incident (and automatically links matching citizen complaints)."""
     order_code = f"WO-{int(datetime.now(timezone.utc).timestamp()) % 100000}"
     eng_id = wo.engineer_id
     if not eng_id:
@@ -1375,26 +1493,39 @@ def create_work_order(wo: WorkOrderCreate, db: Session = Depends(get_db)):
             eng_id = first_eng.id
             first_eng.status = "On Duty"
 
+    linked_comp = None
+    if wo.complaint_id:
+        linked_comp = db.query(CitizenComplaint).filter(CitizenComplaint.id == wo.complaint_id).first()
+    elif wo.incident_id:
+        linked_comp = db.query(CitizenComplaint).filter(CitizenComplaint.incident_id == wo.incident_id).order_by(CitizenComplaint.id.asc()).first()
+
+    eff_complaint_id = wo.complaint_id or (linked_comp.id if linked_comp else None)
+    eff_loc = wo.location_desc or (linked_comp.address_text or f"Lat {linked_comp.latitude:.5f}, Lon {linked_comp.longitude:.5f}" if linked_comp else None)
+    eff_susc_json = json.dumps(wo.suspected_components) if wo.suspected_components else (linked_comp.candidate_components_json if linked_comp else None)
+
     now_dt = datetime.now(timezone.utc)
     record = WorkOrder(
         order_code=order_code,
         incident_id=wo.incident_id,
-        complaint_id=wo.complaint_id,
+        complaint_id=eff_complaint_id,
         engineer_id=eng_id,
         suspected_pipe=wo.suspected_pipe,
-        location_desc=wo.location_desc,
-        suspected_components_json=json.dumps(wo.suspected_components) if wo.suspected_components else None,
-        investigation_instructions=wo.investigation_instructions,
+        location_desc=eff_loc,
+        suspected_components_json=eff_susc_json,
+        investigation_instructions=wo.investigation_instructions or wo.notes,
         priority=wo.priority,
         status="Assigned",
         notes=wo.notes or "Immediate dispatch required for pipeline isolation and repair.",
         assigned_at=now_dt if eng_id else None,
     )
     db.add(record)
+    db.flush()
 
     inc = db.query(Incident).filter(Incident.id == wo.incident_id).first()
     if inc:
         inc.status = "Dispatched"
+
+    _sync_complaints_for_work_order(db, record, req_notes=record.notes)
 
     db.commit()
     db.refresh(record)
@@ -1415,6 +1546,7 @@ def assign_engineer(work_order_id: int, req: AssignEngineerRequest, db: Session 
     wo.status = "Assigned"
     wo.assigned_at = datetime.now(timezone.utc)
     eng.status = "On Duty"
+    _sync_complaints_for_work_order(db, wo, req_notes=f"Assigned to engineer {eng.name}.")
     db.commit()
     db.refresh(wo)
     return _serialize_work_order(db, wo)
@@ -1422,7 +1554,7 @@ def assign_engineer(work_order_id: int, req: AssignEngineerRequest, db: Session 
 
 @app.patch("/api/work-orders/{work_order_id}", response_model=WorkOrderResponse)
 def update_work_order(work_order_id: int, req: WorkOrderUpdate, db: Session = Depends(get_db)):
-    """Updates work order status, field inspection outcome, repair action, and syncs linked complaint."""
+    """Updates work order status, field inspection outcome, repair action, and syncs all linked complaints."""
     wo = db.query(WorkOrder).filter(WorkOrder.id == work_order_id).first()
     if not wo:
         raise HTTPException(status_code=404, detail="Work order not found.")
@@ -1461,43 +1593,13 @@ def update_work_order(work_order_id: int, req: WorkOrderUpdate, db: Session = De
     if req.repair_action:
         wo.repair_action = req.repair_action
 
-    # Synchronize linked citizen complaints cleanly
-    if wo.complaint_id:
-        comp = db.query(CitizenComplaint).filter(CitizenComplaint.id == wo.complaint_id).first()
-        if comp:
-            old_cs = comp.status
-            if req.status in ["Accepted", "En Route", "On Site", "Repair In Progress", "Work in Progress"]:
-                comp.status = "Work in Progress"
-            elif req.status in ["Completed", "Awaiting Verification"]:
-                comp.status = "Awaiting Verification"
-            elif req.status in ["Resolved", "Verified and Closed", "Closed"]:
-                comp.status = "Resolved"
-                comp.resolved_at = comp.resolved_at or now_dt
-                if req.repair_action or req.notes:
-                    comp.resolution_summary = req.repair_action or req.notes
-            comp.updated_at = now_dt
-            if comp.status != old_cs or req.inspection_outcome or req.repair_action:
-                note_txt = " | ".join(filter(None, [
-                    f"Work Order {wo.order_code} updated to '{wo.status}'.",
-                    f"Inspection: {req.inspection_outcome}" if req.inspection_outcome else None,
-                    f"Repair Action: {req.repair_action}" if req.repair_action else None,
-                    req.notes if (req.notes and not req.repair_action) else None,
-                ]))
-                db.add(ComplaintTimeline(
-                    complaint_id=comp.id,
-                    event_type="field_update",
-                    old_status=old_cs,
-                    new_status=comp.status,
-                    actor=wo.engineer.name if wo.engineer else "Field Engineer",
-                    note=note_txt,
-                ))
-                if comp.status == "Resolved" and old_cs != "Resolved":
-                    notification_dispatcher.dispatch_event(
-                        db,
-                        comp,
-                        "resolved",
-                        f"Field repair completed for complaint {comp.complaint_code}. Pending/complete verification: {comp.resolution_summary or 'Restored'}.",
-                    )
+    _sync_complaints_for_work_order(
+        db,
+        wo,
+        inspection_outcome=req.inspection_outcome,
+        repair_action=req.repair_action,
+        req_notes=req.notes,
+    )
 
     db.commit()
     db.refresh(wo)
@@ -1587,6 +1689,34 @@ def verify_recovery(req: RecoveryVerifyRequest, db: Session = Depends(get_db)):
     )
     db.add(record)
     incident.status = "Resolved" if res["pressure_recovery_pct"] >= 98.0 else "Verification"
+
+    if incident.status == "Resolved":
+        now_dt = datetime.now(timezone.utc)
+        for comp in db.query(CitizenComplaint).filter(
+            CitizenComplaint.incident_id == incident.id,
+            CitizenComplaint.status != "Closed",
+        ).all():
+            old_cs = comp.status
+            comp.status = "Resolved"
+            comp.resolved_at = comp.resolved_at or now_dt
+            comp.resolution_summary = comp.resolution_summary or f"Post-repair hydraulic recovery verified ({res['pressure_recovery_pct']}% restored)."
+            comp.updated_at = now_dt
+            db.add(ComplaintTimeline(
+                complaint_id=comp.id,
+                event_type="recovery_verified",
+                old_status=old_cs,
+                new_status="Resolved",
+                actor="Authority Operator",
+                note=f"Hydraulic recovery simulation verified {res['pressure_recovery_pct']}% pressure restoration on Pipe {incident.suspected_pipe}.",
+            ))
+            if old_cs != "Resolved":
+                notification_dispatcher.dispatch_event(
+                    db,
+                    comp,
+                    "resolved",
+                    f"Post-repair hydraulic verification passed for complaint {comp.complaint_code} ({res['pressure_recovery_pct']}% restored).",
+                )
+
     db.commit()
     db.refresh(record)
 

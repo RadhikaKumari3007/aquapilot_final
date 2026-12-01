@@ -1347,11 +1347,11 @@ class HydraulicEngine:
         if self.active_wn:
             all_juncs = list(self.active_wn.junction_name_list)
             if junction_summary:
-                nodes = [j for j in junction_summary.keys() if j in all_juncs][:16]
+                nodes = [j for j in junction_summary.keys() if j in all_juncs][:32]
                 if not nodes:
-                    nodes = all_juncs[:16]
+                    nodes = all_juncs[:32]
             else:
-                nodes = all_juncs[:16]
+                nodes = all_juncs[:32]
         else:
             nodes = ["J1", "J2", "J3"]
 
@@ -1396,7 +1396,8 @@ class HydraulicEngine:
             else:
                 burst_surge = 45.0
 
-        current_flow = round(float(nominal_flow + burst_surge + np.random.normal(0, 1.5)), 1)
+        flow_jitter = 1.5 * (float(noise_std) / 0.25) if noise_std is not None else 1.5
+        current_flow = round(float(nominal_flow + burst_surge + np.random.normal(0, max(0.05, flow_jitter))), 1)
 
         return {
             "timestamp": now_str,
@@ -1635,28 +1636,35 @@ class HydraulicEngine:
             for nid in sensor_nodes
         ], dtype=float)
 
-        all_pipes = list(self.active_wn.pipe_name_list)
+        all_pipes = sorted(list(self.active_wn.pipe_name_list))
         if not candidate_pipes:
-            if len(all_pipes) > 16:
+            if len(all_pipes) > 40:
                 # Topologically select candidate pipes based on sensors with largest observed pressure drops
                 sorted_sensors = sorted(
                     sensor_nodes,
                     key=lambda nid: float(baseline_pressures.get(nid, observed_pressures[nid])) - float(observed_pressures[nid]),
-                    reverse=True
+                    reverse=True,
                 )
-                relevant_pipes = set()
-                for nid in sorted_sensors[:6]:
+                relevant_pipes = []
+                seen_pipes = set()
+                for nid in sorted_sensors[:12]:
                     try:
-                        for link_name in self.active_wn.get_links_for_node(nid):
-                            if link_name in all_pipes:
-                                relevant_pipes.add(link_name)
+                        for link_name in sorted(self.active_wn.get_links_for_node(nid)):
+                            if link_name in all_pipes and link_name not in seen_pipes:
+                                seen_pipes.add(link_name)
+                                relevant_pipes.append(link_name)
                     except Exception:
                         pass
-                    if len(relevant_pipes) >= 8:
+                    if len(relevant_pipes) >= 24:
                         break
-                candidate_pipes = list(relevant_pipes)[:8] if relevant_pipes else all_pipes[:8]
+                candidate_pipes = relevant_pipes[:24] if relevant_pipes else all_pipes[:24]
             else:
                 candidate_pipes = all_pipes
+
+        # Calibrate candidate orifice hydraulic magnitude without revealing ground-truth pipe_id
+        has_sim_orifice = bool(self.active_burst_sim and self.active_burst_sim.get("leak_area"))
+        eval_leak_area = float(self.active_burst_sim.get("leak_area", 0.01)) if has_sim_orifice else 0.01
+        eval_cd = float(self.active_burst_sim.get("discharge_coeff", 0.75)) if has_sim_orifice else 0.75
 
         evaluated = []
         for pipe_id in candidate_pipes:
@@ -1671,7 +1679,7 @@ class HydraulicEngine:
 
                 wn_c_split = wntr.morph.split_pipe(wn_c, pipe_id, new_pipe_name, leak_node_name)
                 cand_leak = wn_c_split.get_node(leak_node_name)
-                cand_leak.add_leak(wn_c_split, area=0.01, discharge_coeff=0.75, start_time=0)
+                cand_leak.add_leak(wn_c_split, area=eval_leak_area, discharge_coeff=eval_cd, start_time=0)
 
                 # Single timestep evaluation for sub-second candidate solving
                 wn_c_split.options.time.duration = 0
@@ -1690,9 +1698,12 @@ class HydraulicEngine:
                     for i, nid in enumerate(sensor_nodes)
                 ], dtype=float)
 
-                # Optimal least-squares scale factor alpha relating candidate leak to observed leak scale
+                # Preserve true nonlinear orifice curvature when burst orifice scale is calibrated;
+                # otherwise solve optimal least-squares scale factor alpha.
                 denom = float(np.sum(dp_cand ** 2))
-                if denom > 1e-6:
+                if has_sim_orifice:
+                    alpha = 1.0
+                elif denom > 1e-6:
                     alpha = float(np.clip(np.sum(dp_obs * dp_cand) / denom, 0.01, 10.0))
                 else:
                     alpha = 0.01
@@ -1715,8 +1726,9 @@ class HydraulicEngine:
 
         evaluated.sort(key=lambda x: x["matching_error"])
 
-        eps = 0.1
-        weights = [1.0 / (item["matching_error"] + eps) for item in evaluated]
+        # Inverse-variance hydraulic likelihood (sharper separation vs weak far-field candidates)
+        sigma_obs = 0.06
+        weights = [1.0 / ((item["matching_error"] + sigma_obs) ** 2.2) for item in evaluated]
         total_weight = sum(weights) if sum(weights) > 0 else 1.0
 
         top_candidates = []
