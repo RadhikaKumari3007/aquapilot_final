@@ -10,7 +10,7 @@
   <!-- Leaflet CSS -->
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
   <!-- Custom CSS -->
-  <link rel="stylesheet" href="style.css?v=20261201_gis5">
+  <link rel="stylesheet" href="style.css?v=20261201_dec1">
   <!-- Chart.js -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.2/dist/chart.umd.min.js"></script>
   <!-- Leaflet JS -->
@@ -249,15 +249,82 @@
               </div>
               <div class="panel-body">
                 <form id="networkUploadForm" class="form-group">
-                  <label for="networkFileInput" class="form-label">Upload EPANET (.inp) File</label>
+                  <label for="networkFileInput" class="form-label">1. Upload EPANET (.inp) File</label>
                   <input type="file" id="networkFileInput" class="form-control" accept=".inp">
-                  <button type="submit" class="btn btn-primary btn-block mt-2" id="uploadNetworkBtn">Load Network</button>
+
+                  <div class="location-selector-box mt-2">
+                    <div class="form-label" style="margin-bottom:4px;">2. Select Geographic Location (Map Anchor)</div>
+                    <select id="geoPresetSelect" class="form-control form-control-sm">
+                      <option value="12.333285,76.612560|Vijayanagar, Mysuru, Karnataka, India">Vijayanagar, Mysuru, Karnataka, India (Default Demo)</option>
+                      <option value="12.3269,76.6164|Vijayanagar 1st Stage, Mysuru, Karnataka, India">Vijayanagar 1st Stage, Mysuru</option>
+                      <option value="12.3333,76.6126|Vijayanagar 2nd Stage, Mysuru, Karnataka, India">Vijayanagar 2nd Stage, Mysuru</option>
+                      <option value="12.3372,76.6052|Vijayanagar 3rd Stage, Mysuru, Karnataka, India">Vijayanagar 3rd Stage, Mysuru</option>
+                      <option value="12.3408,76.5978|Vijayanagar 4th Stage, Mysuru, Karnataka, India">Vijayanagar 4th Stage, Mysuru</option>
+                      <option value="12.3052,76.6552|Mysuru City Centre, Karnataka, India">Mysuru City Centre, Karnataka</option>
+                      <option value="12.9716,77.5946|Bengaluru, Karnataka, India">Bengaluru, Karnataka, India</option>
+                    </select>
+
+                    <div style="display:flex; gap:6px; margin-top:6px;">
+                      <input type="text" id="geoLocationSearchInput" class="form-control form-control-sm" placeholder="Search city, locality or address...">
+                      <button type="button" class="btn btn-sm btn-outline" id="geoLocationSearchBtn">🔍</button>
+                    </div>
+                    <div id="geoLocationResults" class="geo-search-results" style="display:none;"></div>
+
+                    <div id="confirmedLocationCard" class="confirmed-location-card mt-2">
+                      <div class="small"><strong>Selected Location:</strong> <span id="confirmedLocationName">Vijayanagar, Mysuru, Karnataka, India</span></div>
+                      <div class="small text-muted" id="confirmedLocationCoords">Anchor: 12.3333°N, 76.6126°E</div>
+                    </div>
+
+                    <details class="mt-2 small">
+                      <summary style="cursor:pointer; font-weight:600; color:#334155;">CRS &amp; Coordinate Transform Options</summary>
+                      <div class="mt-2">
+                        <label class="small text-muted" for="crsModeSelect">Coordinate Reference Mode</label>
+                        <select id="crsModeSelect" class="form-control form-control-sm">
+                          <option value="auto">Auto-Detect ([COORDINATES] &amp; [VERTICES])</option>
+                          <option value="local_schematic">Local X-Y Schematic (Anchored to Location)</option>
+                          <option value="geographic_wgs84">WGS84 Geographic Lat/Lon (EPSG:4326)</option>
+                          <option value="projected_utm">Projected UTM (EPSG:326xx / 327xx)</option>
+                        </select>
+                        <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-top:6px;">
+                          <div>
+                            <label class="small text-muted" for="anchorLatInput">Anchor Lat</label>
+                            <input type="number" step="0.000001" id="anchorLatInput" class="form-control form-control-sm" value="12.333285">
+                          </div>
+                          <div>
+                            <label class="small text-muted" for="anchorLonInput">Anchor Lon</label>
+                            <input type="number" step="0.000001" id="anchorLonInput" class="form-control form-control-sm" value="76.612560">
+                          </div>
+                        </div>
+                        <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px; margin-top:6px;">
+                          <div>
+                            <label class="small text-muted" for="crsEpsgInput">EPSG</label>
+                            <input type="number" id="crsEpsgInput" class="form-control form-control-sm" placeholder="32643">
+                          </div>
+                          <div>
+                            <label class="small text-muted" for="coordScaleInput">Scale (m/u)</label>
+                            <input type="number" step="0.01" id="coordScaleInput" class="form-control form-control-sm" placeholder="Auto">
+                          </div>
+                          <div>
+                            <label class="small text-muted" for="coordRotationInput">Rot (°)</label>
+                            <input type="number" step="1" id="coordRotationInput" class="form-control form-control-sm" value="0">
+                          </div>
+                        </div>
+                      </div>
+                    </details>
+
+                    <button type="button" class="btn btn-sm btn-outline btn-block mt-2" id="confirmApplyLocationBtn">
+                      📍 Confirm &amp; Apply Location to Map
+                    </button>
+                  </div>
+
+                  <button type="submit" class="btn btn-primary btn-block mt-2" id="uploadNetworkBtn">Load Network onto Real Map</button>
                 </form>
 
                 <div class="mt-2 text-center">
                   <span class="text-muted small">Or click to load demo model:</span>
                   <div class="mt-1">
-                    <button type="button" class="btn btn-sm btn-outline btn-block" id="loadDemoNetworkBtn">📁 Load sample_network.inp</button>
+                    <button type="button" class="btn btn-sm btn-outline btn-block" id="loadVijayanagarDemoBtn">🏙️ Load Vijayanagar, Mysuru Demo (.inp)</button>
+                    <button type="button" class="btn btn-sm btn-outline btn-block mt-1" id="loadDemoNetworkBtn">📁 Load sample_network.inp</button>
                     <button type="button" class="btn btn-sm btn-outline btn-block mt-1" id="loadNet3ValvesBtn">🌐 Load Net3_valves.inp (EPANET Benchmark)</button>
                   </div>
                 </div>
@@ -280,18 +347,23 @@
               <div class="panel-header map-panel-header">
                 <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                   <h3>Digital Twin GIS Map</h3>
-                  <span class="badge badge-info" id="mapModeBadge">Schematic / Map</span>
+                  <span class="badge badge-info" id="mapModeBadge">Real-World Map (OSM)</span>
                   <span class="badge badge-success" id="mapWorkflowStateBadge">State: Normal Baseline</span>
                 </div>
                 <div class="map-toolbar" id="mapToolbar">
+                  <select id="mapBaseLayerSelect" class="form-control form-control-sm" style="width:auto; max-width:195px;" title="Select Map Provider">
+                    <option value="osm">🗺️ OpenStreetMap Streets</option>
+                    <option value="carto">🗺️ CARTO Light GIS</option>
+                    <option value="satellite">🛰️ Satellite (Esri)</option>
+                    <option value="google_sat">🛰️ Google Satellite (API Key)</option>
+                  </select>
                   <button type="button" class="btn btn-sm btn-outline map-filter-btn active" data-btype="All">All</button>
                   <button type="button" class="btn btn-sm btn-outline map-filter-btn" data-btype="Hospital">🏥 Hospitals</button>
-                  <button type="button" class="btn btn-sm btn-outline map-filter-btn" data-btype="Fire Station">🚒 Fire</button>
-                  <button type="button" class="btn btn-sm btn-outline map-filter-btn" data-btype="Police Station">🚓 Police</button>
                   <button type="button" class="btn btn-sm btn-outline map-filter-btn" data-btype="School">🏫 Schools</button>
-                  <button type="button" class="btn btn-sm btn-outline map-filter-btn" data-btype="Storage House">🏭 Storage</button>
+                  <button type="button" class="btn btn-sm btn-outline map-filter-btn" data-btype="Police Station">🚓 Police</button>
+                  <button type="button" class="btn btn-sm btn-outline map-filter-btn" data-btype="Fire Station">🚒 Fire</button>
+                  <button type="button" class="btn btn-sm btn-outline map-filter-btn" data-btype="Water Storage">💧 Storage</button>
                   <button type="button" class="btn btn-sm btn-outline map-filter-btn" data-btype="Shop">🏪 Shops</button>
-                  <button type="button" class="btn btn-sm btn-outline map-filter-btn" data-btype="House">🏠 Houses</button>
                   <div class="map-zoom-group">
                     <button type="button" class="btn btn-sm btn-outline" id="mapZoomInBtn" title="Zoom In">+</button>
                     <button type="button" class="btn btn-sm btn-outline" id="mapZoomOutBtn" title="Zoom Out">−</button>
@@ -300,19 +372,22 @@
                   </div>
                 </div>
                 <div class="map-layer-bar" id="mapLayerBar">
-                  <label class="layer-toggle-chip active"><input type="checkbox" id="layerRoadsBuildings" checked> 🛣️ Roads &amp; Buildings</label>
-                  <label class="layer-toggle-chip active"><input type="checkbox" id="layerPipesJunctions" checked> 💧 Pipes &amp; Junctions</label>
+                  <label class="layer-toggle-chip active"><input type="checkbox" id="layerRoadsBuildings" checked> 🏢 Real OSM Footprints &amp; Roads</label>
+                  <label class="layer-toggle-chip active"><input type="checkbox" id="layerCriticalFacilities" checked> 🏥 Real Mapped Facilities (OSM)</label>
+                  <label class="layer-toggle-chip active"><input type="checkbox" id="layerPipesJunctions" checked> 💧 EPANET Pipes &amp; Junctions</label>
                   <label class="layer-toggle-chip active"><input type="checkbox" id="layerNodeIds" checked> 🔵 Node IDs</label>
                   <label class="layer-toggle-chip active"><input type="checkbox" id="layerPipeIds" checked> 📏 Pipe IDs</label>
                   <label class="layer-toggle-chip active"><input type="checkbox" id="layerValvesPumpsSensors" checked> ⚙️ Valves, Pumps &amp; Sensors</label>
-                  <label class="layer-toggle-chip active"><input type="checkbox" id="layerCriticalFacilities" checked> 🏥 Critical Facilities</label>
                   <label class="layer-toggle-chip active"><input type="checkbox" id="layerAffectedAreas" checked> ⚠️ Affected Areas</label>
+                  <label class="layer-toggle-chip"><input type="checkbox" id="layerSimulatedAllocations"> 📐 Simulated Node Allocations</label>
                 </div>
               </div>
+              <div id="mapIntegrityBanner" class="map-integrity-banner" style="display:none;"></div>
+              <div id="mapGeoStatusStrip" class="map-geo-status-strip" style="display:none;"></div>
               <div class="panel-body p-0" style="position:relative;">
                 <div id="networkMap" class="map-container">
                   <div class="map-placeholder" id="mapPlaceholder">
-                    <p>Load an EPANET network file to render the interactive GIS water distribution twin.</p>
+                    <p>Select a geographic location and load an EPANET .inp file to render the real-world GIS map.</p>
                   </div>
                 </div>
                 <div id="mapNodeInspector" class="map-node-inspector" style="display:none;"></div>
@@ -324,16 +399,10 @@
                   <span class="legend-item"><span class="legend-swatch" style="background:#7c3aed;"></span> Isolated Section</span>
                   <span class="legend-item"><span class="legend-swatch" style="background:#10b981;"></span> Protected / Restored</span>
                   <span class="legend-item"><span class="legend-swatch" style="background:#0284c7; border-radius:50%; width:9px; height:9px;"></span> Junction</span>
-                  <span class="legend-item"><span class="legend-swatch" style="border-top:2px solid #0f766e;"></span> Confirmed Conn.</span>
-                  <span class="legend-item"><span class="legend-swatch legend-dashed"></span> Simulated / Estimated</span>
+                  <span class="legend-item"><span class="legend-swatch" style="background:#94a3b8; opacity:0.6; height:8px;"></span> Real OSM Building</span>
+                  <span class="legend-item">🏥/🏫/🚓/🚒/🏪 Real OSM Facility</span>
                   <span class="legend-item">📡 Sensor</span>
-                  <span class="legend-item">🏥 Hospital/Clinic</span>
-                  <span class="legend-item">🚒 Fire</span>
-                  <span class="legend-item">🚓 Police</span>
-                  <span class="legend-item">🏫 School/Gov</span>
-                  <span class="legend-item">🏭 Storage</span>
-                  <span class="legend-item">🏪 Shop</span>
-                  <span class="legend-item">🏠 Houses/Apts</span>
+                  <span class="legend-item">🌊 Reservoir / 🗼 Tank</span>
                 </div>
               </div>
             </div>
@@ -634,24 +703,35 @@
             <p class="subtitle">Simulate, compare, and rank valve-isolation strategies with hospital & critical-facility protection constraints.</p>
           </div>
 
-          <div class="action-bar mb-3">
-            <span class="mr-2">Candidate Pipe under Evaluation:</span>
+          <div class="action-bar mb-3" style="flex-wrap:wrap; gap:10px;">
+            <span class="mr-2">Target Burst Pipe:</span>
             <strong id="decisionTargetPipe" class="badge badge-info">None Selected</strong>
+            <select id="decisionPipeSelect" class="form-control form-control-sm" style="width:185px;" title="Select pipe to evaluate"></select>
+            <label class="small text-muted" style="display:inline-flex; align-items:center; gap:4px;">
+              Window (h):
+              <input type="number" id="decisionHoursInput" class="form-control form-control-sm" value="24" min="1" max="168" style="width:66px;">
+            </label>
+            <label class="small text-muted" style="display:inline-flex; align-items:center; gap:4px;">
+              Facility Min P (m):
+              <input type="number" id="decisionMinFacilityPInput" class="form-control form-control-sm" placeholder="Per-facility" min="0" max="100" step="0.5" style="width:100px;">
+            </label>
             <button class="btn btn-primary ml-auto" id="runDecisionComparisonBtn">⚡ Compare 3 Strategies</button>
           </div>
+
+          <div id="decisionFeasibilityBanner" class="map-integrity-banner mb-3" style="display:none; border-radius:6px;"></div>
 
           <div class="strategy-grid">
             <!-- Strategy 1: Do Nothing -->
             <div class="strategy-card" id="stratCardDoNothing">
               <div class="strategy-header">
-                <span class="strategy-tag">Baseline Failure</span>
+                <span class="strategy-tag" id="tagDoNothing">Baseline Failure</span>
                 <h3>Strategy A: Do Nothing</h3>
                 <p class="strategy-desc">Simulate continuous uncontained burst without valve intervention.</p>
               </div>
               <div class="strategy-body">
                 <div class="stat-line">
-                  <span>Water Loss Rate:</span>
-                  <strong id="lossDoNothing" class="text-red">-- m³</strong>
+                  <span>Loss Rate / Total:</span>
+                  <strong id="lossDoNothing" class="text-red">-- m³/h (-- m³)</strong>
                 </div>
                 <div class="stat-line">
                   <span>Unserved Demand:</span>
@@ -662,27 +742,32 @@
                   <strong id="valvesDoNothing">0 (None)</strong>
                 </div>
                 <div class="stat-line">
-                  <span>Hospital Protection:</span>
+                  <span>Affected Nodes / Viol. Hrs:</span>
+                  <strong id="nodesDoNothing">-- nodes · -- h</strong>
+                </div>
+                <div class="stat-line">
+                  <span>Critical Facilities:</span>
                   <span id="hospitalDoNothing" class="badge badge-neutral">--</span>
                 </div>
                 <div class="stat-line">
-                  <span>Feasibility:</span>
+                  <span>Score / Status:</span>
                   <span id="feasibilityDoNothing" class="badge badge-neutral">--</span>
                 </div>
+                <div class="small text-muted mt-2" id="reasonDoNothing"></div>
               </div>
             </div>
 
-            <!-- Strategy 2: Nearest Valve -->
+            <!-- Strategy 2: Nearest Suitable Valve -->
             <div class="strategy-card" id="stratCardNearest">
               <div class="strategy-header">
-                <span class="strategy-tag">Heuristic Response</span>
-                <h3>Strategy B: Nearest Valve</h3>
-                <p class="strategy-desc">Close nearest adjacent boundary valve based on proximity.</p>
+                <span class="strategy-tag" id="tagNearest">Heuristic Response</span>
+                <h3>Strategy B: Nearest Suitable Valve</h3>
+                <p class="strategy-desc">Select nearest hydraulically suitable valve isolating or reducing burst flow.</p>
               </div>
               <div class="strategy-body">
                 <div class="stat-line">
-                  <span>Water Loss Rate:</span>
-                  <strong id="lossNearest">-- m³</strong>
+                  <span>Loss Rate / Total:</span>
+                  <strong id="lossNearest">-- m³/h (-- m³)</strong>
                 </div>
                 <div class="stat-line">
                   <span>Unserved Demand:</span>
@@ -693,27 +778,32 @@
                   <strong id="valvesNearest">--</strong>
                 </div>
                 <div class="stat-line">
-                  <span>Hospital Protection:</span>
+                  <span>Affected Nodes / Viol. Hrs:</span>
+                  <strong id="nodesNearest">-- nodes · -- h</strong>
+                </div>
+                <div class="stat-line">
+                  <span>Critical Facilities:</span>
                   <span id="hospitalNearest" class="badge badge-neutral">--</span>
                 </div>
                 <div class="stat-line">
-                  <span>Feasibility:</span>
+                  <span>Score / Status:</span>
                   <span id="feasibilityNearest" class="badge badge-neutral">--</span>
                 </div>
+                <div class="small text-muted mt-2" id="reasonNearest"></div>
               </div>
             </div>
 
             <!-- Strategy 3: AquaPilot Optimised -->
-            <div class="strategy-card recommended" id="stratCardOptimised">
+            <div class="strategy-card" id="stratCardOptimised">
               <div class="strategy-header">
-                <span class="strategy-tag bg-green text-white">AquaPilot Engine</span>
+                <span class="strategy-tag" id="tagOptimised">Hydraulic Optimiser</span>
                 <h3>Strategy C: Optimised Isolation</h3>
-                <p class="strategy-desc">Minimises water loss while strictly maintaining critical facility pressure.</p>
+                <p class="strategy-desc">NetworkX + WNTR + Exhaustive/SciPy search minimising loss under hard facility constraints.</p>
               </div>
               <div class="strategy-body">
                 <div class="stat-line">
-                  <span>Water Loss Rate:</span>
-                  <strong id="lossOptimised" class="text-green">-- m³</strong>
+                  <span>Loss Rate / Total:</span>
+                  <strong id="lossOptimised">-- m³/h (-- m³)</strong>
                 </div>
                 <div class="stat-line">
                   <span>Unserved Demand:</span>
@@ -724,16 +814,70 @@
                   <strong id="valvesOptimised">--</strong>
                 </div>
                 <div class="stat-line">
-                  <span>Hospital Protection:</span>
+                  <span>Affected Nodes / Viol. Hrs:</span>
+                  <strong id="nodesOptimised">-- nodes · -- h</strong>
+                </div>
+                <div class="stat-line">
+                  <span>Critical Facilities:</span>
                   <span id="hospitalOptimised" class="badge badge-neutral">--</span>
                 </div>
                 <div class="stat-line">
-                  <span>Feasibility:</span>
+                  <span>Score / Status:</span>
                   <span id="feasibilityOptimised" class="badge badge-neutral">--</span>
                 </div>
+                <div class="small text-muted mt-2" id="reasonOptimised"></div>
               </div>
               <div class="strategy-footer mt-3">
                 <button class="btn btn-success btn-block" id="approveOptimisedBtn" disabled>Approve Response & Escalate Incident</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Hydraulic Engine Comparison Breakdown & Facility Protection -->
+          <div class="panel-row mt-4" style="flex-wrap:wrap;">
+            <div class="panel half-panel" id="decisionAnalysisPanel" style="min-width:300px;">
+              <div class="panel-header">
+                <h3>Why Recommended Strategy Won — Authoritative Hydraulic Summary</h3>
+                <span class="badge badge-info" id="decisionEngineBadge">WNTR / NetworkX / SciPy</span>
+              </div>
+              <div class="panel-body">
+                <ul id="decisionHighlightsList" class="small" style="padding-left:18px; line-height:1.55; margin-bottom:12px;">
+                  <li class="text-muted">Click "⚡ Compare 3 Strategies" above to run live hydraulic optimisation across the active network.</li>
+                </ul>
+                <div class="table-container" style="max-height:220px; overflow-y:auto;">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>Facility</th>
+                        <th>Node</th>
+                        <th>Baseline</th>
+                        <th>Post-Burst</th>
+                        <th>Recommended / Best</th>
+                        <th>Min Req</th>
+                        <th>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody id="decisionFacilityImpactBody">
+                      <tr><td colspan="7" class="text-center text-muted">Run strategy comparison to inspect per-facility pressures &amp; violation hours.</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <!-- Separate Gemini Secondary Review Panel -->
+            <div class="panel half-panel" id="geminiValidationPanel" style="min-width:300px;">
+              <div class="panel-header">
+                <div>
+                  <h3>AI Decision Validation &amp; Explanation</h3>
+                  <span class="text-muted small">AI-Generated Secondary Review (Backend Hydraulics Remain Authoritative)</span>
+                </div>
+                <span class="badge badge-neutral" id="geminiConsistencyBadge">Not Run</span>
+              </div>
+              <div class="panel-body" id="geminiValidationBody">
+                <p class="text-muted small">
+                  After the backend hydraulic and optimisation engines compute the three strategies, Gemini validates internal consistency and generates a plain-language trade-off summary without altering valve decisions.
+                </p>
               </div>
             </div>
           </div>
@@ -1154,6 +1298,6 @@
   </div>
 
   <!-- Custom App JS -->
-  <script src="app.js?v=20261201_gis5"></script>
+  <script src="app.js?v=20261201_dec1"></script></script></script>
 </body>
 </html>

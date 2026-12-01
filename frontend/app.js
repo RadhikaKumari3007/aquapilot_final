@@ -43,11 +43,28 @@ class AquaPilotApp {
         valvesPumpsSensors: true,
         criticalFacilities: true,
         affectedAreas: true,
+        simulatedAllocations: false,
       },
+      selectedLocation: {
+        location_name: "Vijayanagar, Mysuru, Karnataka, India",
+        lat: 12.333285,
+        lon: 76.612560,
+        coord_mode: "auto",
+        epsg: null,
+        scale: null,
+        rotation: 0,
+      },
+      realGeoFeatures: null,
+      realGeoBboxKey: null,
+      baseLayerKey: "osm",
+      googleMapsApiKey: localStorage.getItem("aquapilot_gmaps_key") || "",
+      googleTileTemplate: null,
       decisionNodeComparisons: [],
       decisionStrategies: [],
       activeDecisionStratIdx: 2,
       leafletMaps: {},
+      leafletBaseLayers: {},
+      leafletGeoGroups: {},
       leafletOverlayGroups: {},
       leafletBounds: {},
       leafletNetworkKey: {},
@@ -365,7 +382,163 @@ class AquaPilotApp {
   // ==========================================
   // Network Module
   // ==========================================
+  _syncLocationInputsFromState() {
+    const loc = this.state.selectedLocation;
+    const nameEl = document.getElementById("confirmedLocationName");
+    const coordsEl = document.getElementById("confirmedLocationCoords");
+    const latIn = document.getElementById("anchorLatInput");
+    const lonIn = document.getElementById("anchorLonInput");
+    const modeIn = document.getElementById("crsModeSelect");
+    const epsgIn = document.getElementById("crsEpsgInput");
+    const scaleIn = document.getElementById("coordScaleInput");
+    const rotIn = document.getElementById("coordRotationInput");
+
+    if (nameEl) nameEl.textContent = loc.location_name;
+    if (coordsEl) coordsEl.textContent = `Anchor: ${Number(loc.lat).toFixed(4)}°N, ${Number(loc.lon).toFixed(4)}°E`;
+    if (latIn) latIn.value = Number(loc.lat).toFixed(6);
+    if (lonIn) lonIn.value = Number(loc.lon).toFixed(6);
+    if (modeIn && loc.coord_mode) modeIn.value = loc.coord_mode;
+    if (epsgIn && loc.epsg) epsgIn.value = loc.epsg;
+    if (scaleIn && loc.scale) scaleIn.value = loc.scale;
+    if (rotIn) rotIn.value = loc.rotation || 0;
+  }
+
+  _readLocationFormIntoState() {
+    const latVal = parseFloat(document.getElementById("anchorLatInput")?.value);
+    const lonVal = parseFloat(document.getElementById("anchorLonInput")?.value);
+    const modeVal = document.getElementById("crsModeSelect")?.value || "auto";
+    const epsgRaw = document.getElementById("crsEpsgInput")?.value;
+    const scaleRaw = document.getElementById("coordScaleInput")?.value;
+    const rotRaw = parseFloat(document.getElementById("coordRotationInput")?.value);
+    if (!Number.isNaN(latVal)) this.state.selectedLocation.lat = latVal;
+    if (!Number.isNaN(lonVal)) this.state.selectedLocation.lon = lonVal;
+    this.state.selectedLocation.coord_mode = modeVal;
+    this.state.selectedLocation.epsg = epsgRaw ? parseInt(epsgRaw, 10) : null;
+    this.state.selectedLocation.scale = scaleRaw ? parseFloat(scaleRaw) : null;
+    this.state.selectedLocation.rotation = Number.isNaN(rotRaw) ? 0 : rotRaw;
+    this._syncLocationInputsFromState();
+  }
+
+  _appendLocationToFormData(formData) {
+    this._readLocationFormIntoState();
+    const loc = this.state.selectedLocation;
+    formData.append("location_name", loc.location_name);
+    formData.append("anchor_lat", String(loc.lat));
+    formData.append("anchor_lon", String(loc.lon));
+    formData.append("coord_mode", loc.coord_mode || "auto");
+    if (loc.epsg) formData.append("epsg", String(loc.epsg));
+    if (loc.scale) formData.append("scale", String(loc.scale));
+    formData.append("rotation", String(loc.rotation || 0));
+  }
+
   bindNetworkEvents() {
+    this._syncLocationInputsFromState();
+
+    const presetSel = document.getElementById("geoPresetSelect");
+    if (presetSel) {
+      presetSel.addEventListener("change", () => {
+        const [coordsPart, labelPart] = (presetSel.value || "").split("|");
+        if (coordsPart && labelPart) {
+          const [latS, lonS] = coordsPart.split(",");
+          this.state.selectedLocation.lat = parseFloat(latS);
+          this.state.selectedLocation.lon = parseFloat(lonS);
+          this.state.selectedLocation.location_name = labelPart;
+          this._syncLocationInputsFromState();
+        }
+      });
+    }
+
+    const searchBtn = document.getElementById("geoLocationSearchBtn");
+    const searchInput = document.getElementById("geoLocationSearchInput");
+    const resultsBox = document.getElementById("geoLocationResults");
+    const runGeoSearch = async () => {
+      const q = (searchInput?.value || "").trim();
+      if (!q) return;
+      if (searchBtn) searchBtn.disabled = true;
+      try {
+        const res = await fetch(`${this.apiBase}/api/geo/search?q=${encodeURIComponent(q)}&limit=6`);
+        const data = await res.json();
+        const items = data.results || [];
+        if (resultsBox) {
+          if (!items.length) {
+            resultsBox.innerHTML = '<div class="small text-muted" style="padding:6px;">No matching localities found.</div>';
+          } else {
+            resultsBox.innerHTML = items.map((it, idx) =>
+              `<button type="button" class="geo-search-item" data-idx="${idx}">
+                <strong>${this.escapeHtml(it.short_name || it.location_name)}</strong>
+                <div class="text-muted" style="font-size:10.5px;">${this.escapeHtml(it.display_name || it.location_name)} (${Number(it.lat).toFixed(4)}, ${Number(it.lon).toFixed(4)})</div>
+              </button>`
+            ).join("");
+            resultsBox.querySelectorAll(".geo-search-item").forEach((btn) => {
+              btn.addEventListener("click", () => {
+                const picked = items[parseInt(btn.getAttribute("data-idx"), 10)];
+                if (picked) {
+                  this.state.selectedLocation.location_name = picked.location_name || picked.display_name;
+                  this.state.selectedLocation.lat = Number(picked.lat);
+                  this.state.selectedLocation.lon = Number(picked.lon);
+                  this._syncLocationInputsFromState();
+                  resultsBox.style.display = "none";
+                  this.showToast(`Selected location: ${picked.short_name || picked.location_name}`, "info");
+                }
+              });
+            });
+          }
+          resultsBox.style.display = "block";
+        }
+      } catch (err) {
+        this.showToast(`Location search unavailable: ${err.message}`, "warning");
+      } finally {
+        if (searchBtn) searchBtn.disabled = false;
+      }
+    };
+    if (searchBtn) searchBtn.addEventListener("click", runGeoSearch);
+    if (searchInput) {
+      searchInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          runGeoSearch();
+        }
+      });
+    }
+
+    const confirmLocBtn = document.getElementById("confirmApplyLocationBtn");
+    if (confirmLocBtn) {
+      confirmLocBtn.addEventListener("click", async () => {
+        this._readLocationFormIntoState();
+        if (!this.state.activeNetwork) {
+          this.showToast(`Location confirmed: ${this.state.selectedLocation.location_name}`, "success");
+          return;
+        }
+        confirmLocBtn.disabled = true;
+        try {
+          const loc = this.state.selectedLocation;
+          const res = await fetch(`${this.apiBase}/api/network/location`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              location_name: loc.location_name,
+              anchor_lat: loc.lat,
+              anchor_lon: loc.lon,
+              coord_mode: loc.coord_mode || "auto",
+              epsg: loc.epsg || null,
+              scale: loc.scale || null,
+              rotation: loc.rotation || 0,
+            }),
+          });
+          if (!res.ok) throw new Error("Failed updating network location");
+          this.state.realGeoFeatures = null;
+          this.state.realGeoBboxKey = null;
+          this.state.leafletNetworkKey = {};
+          await this.loadActiveNetwork();
+          this.showToast(`Map anchored to ${loc.location_name}!`, "success");
+        } catch (err) {
+          this.showToast(`Location update error: ${err.message}`, "error");
+        } finally {
+          confirmLocBtn.disabled = false;
+        }
+      });
+    }
+
     const form = document.getElementById("networkUploadForm");
     if (form) {
       form.addEventListener("submit", async (e) => {
@@ -375,10 +548,11 @@ class AquaPilotApp {
 
         const formData = new FormData();
         formData.append("file", fileInput.files[0]);
+        this._appendLocationToFormData(formData);
 
         const uploadBtn = document.getElementById("uploadNetworkBtn");
         uploadBtn.disabled = true;
-        uploadBtn.textContent = "Parsing EPANET Network...";
+        uploadBtn.textContent = "Parsing EPANET & Loading Map...";
 
         try {
           const res = await fetch(`${this.apiBase}/api/network/upload`, {
@@ -393,13 +567,45 @@ class AquaPilotApp {
 
           const network = await res.json();
           this.state.activeNetwork = network;
-          this.showToast(`Network "${network.name}" loaded successfully!`, "success");
+          this.state.realGeoFeatures = null;
+          this.state.realGeoBboxKey = null;
+          this.showToast(`Network "${network.name}" overlaid onto real map!`, "success");
           await this.loadActiveNetwork();
         } catch (err) {
           this.showToast(`Network load error: ${err.message}`, "error");
         } finally {
           uploadBtn.disabled = false;
-          uploadBtn.textContent = "Load Network";
+          uploadBtn.textContent = "Load Network onto Real Map";
+        }
+      });
+    }
+
+    const loadVijBtn = document.getElementById("loadVijayanagarDemoBtn");
+    if (loadVijBtn) {
+      loadVijBtn.addEventListener("click", async () => {
+        try {
+          // Ensure Vijayanagar, Mysuru anchor is selected for the Vijayanagar demo if user hasn't picked a custom anchor
+          const presetSel = document.getElementById("geoPresetSelect");
+          if (presetSel && presetSel.selectedIndex === 0) {
+            this.state.selectedLocation.location_name = "Vijayanagar, Mysuru, Karnataka, India";
+            this.state.selectedLocation.lat = 12.333285;
+            this.state.selectedLocation.lon = 76.612560;
+            this._syncLocationInputsFromState();
+          }
+          const resp = await fetch("mysuru_vijayanagar_demo.inp");
+          const blob = await resp.blob();
+          const formData = new FormData();
+          formData.append("file", blob, "mysuru_vijayanagar_demo.inp");
+          this._appendLocationToFormData(formData);
+          const res = await fetch(`${this.apiBase}/api/network/upload`, { method: "POST", body: formData });
+          const network = await res.json();
+          this.state.activeNetwork = network;
+          this.state.realGeoFeatures = null;
+          this.state.realGeoBboxKey = null;
+          this.showToast('Loaded "mysuru_vijayanagar_demo.inp" over Vijayanagar, Mysuru!', "success");
+          await this.loadActiveNetwork();
+        } catch (err) {
+          this.showToast(`Error loading Vijayanagar demo: ${err.message}`, "error");
         }
       });
     }
@@ -412,9 +618,12 @@ class AquaPilotApp {
           const blob = await resp.blob();
           const formData = new FormData();
           formData.append("file", blob, "sample_network.inp");
+          this._appendLocationToFormData(formData);
           const res = await fetch(`${this.apiBase}/api/network/upload`, { method: "POST", body: formData });
           const network = await res.json();
           this.state.activeNetwork = network;
+          this.state.realGeoFeatures = null;
+          this.state.realGeoBboxKey = null;
           this.showToast('Loaded demo network "sample_network.inp"!', "success");
           await this.loadActiveNetwork();
         } catch (err) {
@@ -431,9 +640,12 @@ class AquaPilotApp {
           const blob = await resp.blob();
           const formData = new FormData();
           formData.append("file", blob, "Net3_valves.inp");
+          this._appendLocationToFormData(formData);
           const res = await fetch(`${this.apiBase}/api/network/upload`, { method: "POST", body: formData });
           const network = await res.json();
           this.state.activeNetwork = network;
+          this.state.realGeoFeatures = null;
+          this.state.realGeoBboxKey = null;
           this.showToast('Loaded EPANET Benchmark "Net3_valves.inp"!', "success");
           await this.loadActiveNetwork();
         } catch (err) {
@@ -504,6 +716,8 @@ class AquaPilotApp {
           this.state.decisionStrategies = [];
           this.state.activeDecisionStratIdx = 2;
           this.state.leafletNetworkKey = {};
+          this.state.realGeoFeatures = null;
+          this.state.realGeoBboxKey = null;
           const insp = document.getElementById("mapNodeInspector");
           if (insp) insp.style.display = "none";
           this.updateNetworkSummaryUI(network);
@@ -523,6 +737,22 @@ class AquaPilotApp {
           if (decStrip) {
             decStrip.innerHTML = '<span class="badge badge-neutral">Click "⚡ Compare 3 Strategies" above to evaluate every node and connected building.</span>';
           }
+          const decBanner = document.getElementById("decisionFeasibilityBanner");
+          if (decBanner) decBanner.style.display = "none";
+          const decHighlights = document.getElementById("decisionHighlightsList");
+          if (decHighlights) decHighlights.innerHTML = '<li class="text-muted">Click "⚡ Compare 3 Strategies" above to run live hydraulic optimisation across the active network.</li>';
+          const decFacBody = document.getElementById("decisionFacilityImpactBody");
+          if (decFacBody) decFacBody.innerHTML = '<tr><td colspan="7" class="text-center text-muted">Run strategy comparison to inspect per-facility pressures &amp; violation hours.</td></tr>';
+          const gemBody = document.getElementById("geminiValidationBody");
+          if (gemBody) gemBody.innerHTML = '<p class="text-muted small">Click "⚡ Compare 3 Strategies" to run deterministic optimisation followed by optional Gemini secondary review.</p>';
+          const gemBadge = document.getElementById("geminiConsistencyBadge");
+          if (gemBadge) {
+            gemBadge.textContent = "Not Run";
+            gemBadge.className = "badge badge-neutral";
+          }
+          ["stratCardDoNothing", "stratCardNearest", "stratCardOptimised"].forEach((id) => {
+            document.getElementById(id)?.classList.remove("recommended");
+          });
 
           const banner = document.getElementById("detectionAlertBanner");
           if (banner) banner.style.display = "none";
@@ -671,19 +901,28 @@ class AquaPilotApp {
     const ovStatus = document.getElementById("ovNetworkStatus");
     const ovDetails = document.getElementById("ovNetworkDetails");
 
+    const loc = net.location || {};
+    if (loc.location_name) {
+      this.state.selectedLocation.location_name = loc.location_name;
+      if (loc.anchor_lat) this.state.selectedLocation.lat = loc.anchor_lat;
+      if (loc.anchor_lon) this.state.selectedLocation.lon = loc.anchor_lon;
+      if (loc.coord_mode) this.state.selectedLocation.coord_mode = loc.coord_mode;
+      this._syncLocationInputsFromState();
+    }
+
     if (pill) pill.textContent = `${net.name} (v${net.version})`;
     if (ovStatus) ovStatus.textContent = "Online (Active)";
     if (ovDetails) ovDetails.textContent = `${net.elements.junctions} Nodes, ${net.elements.pipes} Pipes`;
 
     if (summaryBox) {
       summaryBox.innerHTML = `
-        <div class="stat-line"><span>Model:</span><strong>${net.filename}</strong></div>
+        <div class="stat-line"><span>Model:</span><strong>${this.escapeHtml(net.filename)}</strong></div>
+        <div class="stat-line"><span>Location:</span><strong>${this.escapeHtml((loc.location_name || "Vijayanagar, Mysuru").split(",")[0])}</strong></div>
+        <div class="stat-line"><span>Coord Class:</span><strong>${this.escapeHtml(loc.coord_classification || (net.has_coordinates ? "local_schematic" : "missing"))}</strong></div>
         <div class="stat-line"><span>Junctions:</span><strong>${net.elements.junctions}</strong></div>
         <div class="stat-line"><span>Pipes:</span><strong>${net.elements.pipes}</strong></div>
-        <div class="stat-line"><span>Reservoirs:</span><strong>${net.elements.reservoirs}</strong></div>
-        <div class="stat-line"><span>Tanks:</span><strong>${net.elements.tanks}</strong></div>
+        <div class="stat-line"><span>Reservoirs / Tanks:</span><strong>${net.elements.reservoirs} / ${net.elements.tanks}</strong></div>
         <div class="stat-line"><span>Pumps / Valves:</span><strong>${net.elements.pumps} / ${net.elements.valves}</strong></div>
-        <div class="stat-line"><span>Coordinates:</span><strong>${net.has_coordinates ? "Layout Coords (.inp)" : "Auto-Generated"}</strong></div>
       `;
     }
   }
@@ -706,9 +945,67 @@ class AquaPilotApp {
           this.renderNetworkSchematic(elements, "decisionStrategyMap", strat);
         }
         this.renderNodeAllocationsDirectory(elements);
+        // Fetch real-world OSM roads, building footprints & mapped facilities asynchronously
+        this.fetchRealGeoFeatures(elements);
       }
     } catch (e) {
       console.warn("Failed to load detailed elements:", e);
+    }
+  }
+
+  async fetchRealGeoFeatures(elements, force = false) {
+    const elems = elements || this.state.networkElements;
+    if (!elems || !elems.bounds) return;
+    const b = elems.bounds;
+    if (b.south === undefined || b.west === undefined) return;
+    const bKey = `${Number(b.south).toFixed(4)},${Number(b.west).toFixed(4)},${Number(b.north).toFixed(4)},${Number(b.east).toFixed(4)}`;
+    if (!force && this.state.realGeoBboxKey === bKey && this.state.realGeoFeatures) {
+      return;
+    }
+
+    const statusStrip = document.getElementById("mapGeoStatusStrip");
+    if (statusStrip) {
+      statusStrip.style.display = "flex";
+      statusStrip.innerHTML = '<span>⏳ Fetching real OpenStreetMap roads, building footprints &amp; public facilities...</span><span class="text-muted">© OpenStreetMap contributors</span>';
+    }
+
+    try {
+      const pad = 0.0025;
+      const url = `${this.apiBase}/api/geo/features?south=${b.south - pad}&west=${b.west - pad}&north=${b.north + pad}&east=${b.east + pad}`;
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const geoData = await res.json();
+      this.state.realGeoFeatures = geoData;
+      this.state.realGeoBboxKey = bKey;
+
+      if (statusStrip) {
+        const c = geoData.counts || {};
+        if (geoData.provider_status === "ok") {
+          statusStrip.innerHTML = `
+            <span>🌍 <strong>Real OSM Data:</strong> ${c.building_footprints || 0} mapped building footprints &bull; ${c.roads || 0} roads &bull; ${c.facilities || 0} real facilities ${geoData.cached ? "(Cached)" : "(Live Overpass)"}</span>
+            <span class="text-muted">© OpenStreetMap contributors</span>
+          `;
+        } else {
+          statusStrip.innerHTML = `
+            <span>⚠️ ${this.escapeHtml(geoData.warning || "Overpass GIS features temporarily unavailable; OpenStreetMap street tiles active.")}</span>
+            <span class="text-muted">© OpenStreetMap contributors</span>
+          `;
+        }
+      }
+
+      // Re-render real geo overlays onto active Leaflet maps without forcing zoom reset
+      this.renderRealGeoLayer(this.state.networkElements, "networkMap");
+      if (document.getElementById("burstLiveMap")) {
+        this.renderRealGeoLayer(this.state.networkElements, "burstLiveMap");
+      }
+      if (document.getElementById("decisionStrategyMap")) {
+        this.renderRealGeoLayer(this.state.networkElements, "decisionStrategyMap");
+      }
+    } catch (err) {
+      if (statusStrip) {
+        statusStrip.style.display = "flex";
+        statusStrip.innerHTML = `<span>⚠️ Real GIS Overpass lookup unavailable (${this.escapeHtml(err.message)}). Base map &amp; hydraulic simulation remain active.</span>`;
+      }
     }
   }
 
@@ -748,6 +1045,7 @@ class AquaPilotApp {
         btn.classList.add("active");
         this.state.mapFilterType = btn.getAttribute("data-btype") || "All";
         if (this.state.networkElements) {
+          this.renderRealGeoLayer(this.state.networkElements, "networkMap");
           this.renderNetworkSchematic(this.state.networkElements, "networkMap");
         }
       });
@@ -761,6 +1059,7 @@ class AquaPilotApp {
       layerValvesPumpsSensors: "valvesPumpsSensors",
       layerCriticalFacilities: "criticalFacilities",
       layerAffectedAreas: "affectedAreas",
+      layerSimulatedAllocations: "simulatedAllocations",
     };
 
     Object.keys(layerMap).forEach((elId) => {
@@ -772,11 +1071,39 @@ class AquaPilotApp {
             cb.parentElement.classList.toggle("active", cb.checked);
           }
           if (this.state.networkElements) {
+            this.renderRealGeoLayer(this.state.networkElements, "networkMap");
             this.renderNetworkSchematic(this.state.networkElements, "networkMap");
           }
         });
       }
     });
+
+    const baseLayerSelect = document.getElementById("mapBaseLayerSelect");
+    if (baseLayerSelect) {
+      baseLayerSelect.addEventListener("change", async () => {
+        const val = baseLayerSelect.value || "osm";
+        if (val === "google_sat") {
+          let apiKey = this.state.googleMapsApiKey;
+          if (!apiKey) {
+            apiKey = window.prompt("Enter your authorised Google Maps Platform API Key (Map Tiles API):") || "";
+            if (!apiKey.trim()) {
+              baseLayerSelect.value = this.state.baseLayerKey || "osm";
+              this.showToast("Google Satellite requires an authorised Google Maps API key.", "warning");
+              return;
+            }
+            this.state.googleMapsApiKey = apiKey.trim();
+            localStorage.setItem("aquapilot_gmaps_key", this.state.googleMapsApiKey);
+          }
+          const ok = await this._initGoogleSatelliteSession(this.state.googleMapsApiKey);
+          if (!ok) {
+            baseLayerSelect.value = this.state.baseLayerKey || "osm";
+            return;
+          }
+        }
+        this.state.baseLayerKey = val;
+        this._applyBaseLayerToAllMaps();
+      });
+    }
 
     const zoomIn = document.getElementById("mapZoomInBtn");
     const zoomOut = document.getElementById("mapZoomOutBtn");
@@ -839,10 +1166,13 @@ class AquaPilotApp {
       "Fire Station": { icon: "🚒", color: "#ea580c", bg: "#ffedd5", chipClass: "type-fire", short: "Fire", isCritical: true },
       "Police Station": { icon: "🚓", color: "#4f46e5", bg: "#e0e7ff", chipClass: "type-police", short: "Police", isCritical: true },
       "School": { icon: "🏫", color: "#ca8a04", bg: "#fef9c3", chipClass: "type-school", short: "School", isCritical: false },
+      "College": { icon: "🎓", color: "#b45309", bg: "#fef3c7", chipClass: "type-school", short: "College", isCritical: false },
       "Government Building": { icon: "🏛️", color: "#475569", bg: "#f1f5f9", chipClass: "type-gov", short: "Gov", isCritical: false },
       "Water Treatment Plant": { icon: "💧", color: "#059669", bg: "#d1fae5", chipClass: "type-storage", short: "WTP", isCritical: true },
+      "Water Storage": { icon: "💧", color: "#0284c7", bg: "#e0f2fe", chipClass: "type-storage", short: "Water", isCritical: true },
       "Storage House": { icon: "🏭", color: "#7c3aed", bg: "#f3e8ff", chipClass: "type-storage", short: "Storage", isCritical: false },
       "Shop": { icon: "🏪", color: "#0d9488", bg: "#ccfbf1", chipClass: "type-shop", short: "Shop", isCritical: false },
+      "Public Facility": { icon: "🏢", color: "#475569", bg: "#f1f5f9", chipClass: "type-gov", short: "Public", isCritical: false },
       "House": { icon: "🏠", color: "#0284c7", bg: "#e0f2fe", chipClass: "type-house", short: "House", isCritical: false },
     };
     return meta[bType] || meta["House"];
@@ -886,9 +1216,7 @@ class AquaPilotApp {
       const map = this.state.leafletMaps && this.state.leafletMaps["networkMap"];
       const coordLookup = this.state.leafletNodeCoords && this.state.leafletNodeCoords["networkMap"];
       if (map && coordLookup && coordLookup[nodeId]) {
-        const targetZoom = this.state.networkElements.is_geo
-          ? Math.max(map.getZoom(), 16)
-          : Math.max(map.getZoom(), 1.25);
+        const targetZoom = Math.max(map.getZoom(), 16);
         map.setView(coordLookup[nodeId], targetZoom, { animate: true });
       }
       const mapEl = document.getElementById("networkMap");
@@ -906,6 +1234,8 @@ class AquaPilotApp {
       return;
     }
     const allocs = (elems.node_allocations && elems.node_allocations[nodeId]) || [];
+    const verifiedAllocs = allocs.filter((b) => b.connection_kind === "confirmed" && !b.is_synthetic);
+    const simulatedAllocs = allocs.filter((b) => b.connection_kind !== "confirmed" || b.is_synthetic);
     const bp = node.baseline_pressure ?? node.nominal_pressure ?? "--";
     const cp = node.current_pressure ?? bp;
     const diff = typeof node.pressure_diff === "number" ? node.pressure_diff : 0;
@@ -913,9 +1243,9 @@ class AquaPilotApp {
       `<button type="button" class="btn btn-sm btn-outline" style="padding:1px 6px; font-size:11px;" onclick="app.selectMapPipe('${this.escapeHtml(pid)}')">Pipe ${this.escapeHtml(pid)}</button>`
     ).join(" ");
 
-    const itemsHtml = allocs.map((b) => {
+    const renderList = (list, labelOverride = null) => list.map((b) => {
       const m = this.getBuildingMeta(b.building_type);
-      const connLabel = b.connection_kind === "confirmed" ? "✅ Confirmed Connection" : "📐 Estimated Service Area";
+      const connLabel = labelOverride || (b.connection_kind === "confirmed" ? "✅ Verified Hydraulic Link" : "📐 Simulated Hydraulic Allocation");
       return `
         <div class="inspector-item" style="border-left-color:${m.color};">
           <div><strong>${m.icon} ${this.escapeHtml(b.name)}</strong></div>
@@ -936,13 +1266,17 @@ class AquaPilotApp {
         <div><span class="text-muted">Base Demand:</span><br><strong>${node.base_demand}</strong></div>
         <div><span class="text-muted">Baseline P:</span><br><strong>${bp} m</strong></div>
         <div><span class="text-muted">Current P:</span><br><strong style="color:${node.is_abnormal ? '#dc2626' : '#059669'}">${cp} m (${diff > 0 ? '-' + diff : '+' + Math.abs(diff)}m)</strong></div>
+        <div><span class="text-muted">Lat / Lon:</span><br><strong>${Number(node.lat ?? node.y).toFixed(5)}, ${Number(node.lon ?? node.x).toFixed(5)}</strong></div>
+        <div><span class="text-muted">Raw (X, Y):</span><br><strong>${node.raw_x ?? "--"}, ${node.raw_y ?? "--"}</strong></div>
       </div>
       <div style="margin-bottom:8px;">
         <span class="text-muted" style="display:block; margin-bottom:3px;">Connected Pipes:</span>
         <div style="display:flex; flex-wrap:wrap; gap:4px;">${pipeLinksHtml || '<span class="text-muted">None</span>'}</div>
       </div>
-      <div style="font-weight:600; color:#1e293b; margin-bottom:4px;">Connected Facilities &amp; Buildings (${allocs.length}):</div>
-      ${itemsHtml || '<div class="text-muted">No buildings associated.</div>'}
+      <div style="font-weight:600; color:#1e293b; margin-bottom:4px;">Verified Service Connections (${verifiedAllocs.length}):</div>
+      ${verifiedAllocs.length ? renderList(verifiedAllocs, "✅ Verified Connection") : '<div class="text-muted small mb-2">No verified municipal service-connection records for this junction.</div>'}
+      <div style="font-weight:600; color:#475569; margin-bottom:4px;">Simulated / Unverified Node Assignments (${simulatedAllocs.length}):</div>
+      ${simulatedAllocs.length ? renderList(simulatedAllocs, "📐 Simulated / Unverified") : '<div class="text-muted small">None.</div>'}
     `;
     insp.style.display = "block";
   }
@@ -961,12 +1295,16 @@ class AquaPilotApp {
     else if (pipe.status_label === "suspected" || candMatch) statusBadge = `<span class="badge badge-warning">Suspected Rank #${candMatch ? candMatch.rank : '?'}</span>`;
     else if (pipe.status_label === "repaired") statusBadge = '<span class="badge badge-success">Repaired &amp; Restored</span>';
 
+    const vertCount = (pipe.vertices || []).length;
     insp.innerHTML = `
       <h4>
         <span>📏 Pipe ${this.escapeHtml(pipe.id)}</span>
         <button type="button" class="inspector-close" onclick="document.getElementById('mapNodeInspector').style.display='none';">&times;</button>
       </h4>
-      <div style="margin-bottom:8px;">Status: ${statusBadge}</div>
+      <div style="margin-bottom:8px;">
+        Status: ${statusBadge}
+        ${elems.is_synthetic_network ? '<span class="badge badge-warning" style="margin-left:4px;">Simulated Pipe</span>' : ""}
+      </div>
       <div class="inspector-kv-grid">
         <div><span class="text-muted">Start Node:</span><br><a href="#" onclick="app.selectMapNode('${this.escapeHtml(pipe.start_node)}');return false;"><strong>${this.escapeHtml(pipe.start_node)}</strong></a></div>
         <div><span class="text-muted">End Node:</span><br><a href="#" onclick="app.selectMapNode('${this.escapeHtml(pipe.end_node)}');return false;"><strong>${this.escapeHtml(pipe.end_node)}</strong></a></div>
@@ -976,8 +1314,53 @@ class AquaPilotApp {
         <div><span class="text-muted">Roughness:</span><br><strong>C = ${pipe.roughness}</strong></div>
         <div><span class="text-muted">Baseline Flow:</span><br><strong>${pipe.baseline_flow_lps ?? 0} L/s</strong></div>
         <div><span class="text-muted">Current Flow:</span><br><strong>${pipe.current_flow_lps ?? 0} L/s</strong></div>
+        <div><span class="text-muted">Pipe Class:</span><br><strong>${this.escapeHtml(pipe.pipe_class || 'distribution')}</strong></div>
+        <div><span class="text-muted">[VERTICES]:</span><br><strong>${vertCount} intermediate pt(s)</strong></div>
       </div>
       ${candMatch ? `<div class="inspector-item" style="border-left-color:#ea580c;"><strong>Localisation Match #${candMatch.rank}</strong><br>RMSE: ${candMatch.matching_error} m · Confidence: ${candMatch.confidence_score}%</div>` : ""}
+    `;
+    insp.style.display = "block";
+  }
+
+  showRealOsmFacilityInspector(fac, matchedInfo = null) {
+    const insp = document.getElementById("mapNodeInspector");
+    const elems = this.state.networkElements;
+    if (!insp) return;
+    const m = this.getBuildingMeta(fac.category);
+    const matchedFac = matchedInfo && matchedInfo.matched ? matchedInfo.hydraulic_facility : null;
+    let supplyHtml = '<span class="badge badge-neutral">Service Connection: Unverified (Proximity ≠ Pipe Link)</span>';
+    let supplyBody = '<div class="text-muted small">No verified municipal service connection exists between this real OpenStreetMap building and the uploaded pipeline model.</div>';
+
+    if (matchedFac && elems) {
+      const node = (elems.junctions || []).find((j) => j.id === matchedFac.connected_junction);
+      const cp = node ? (node.current_pressure ?? node.nominal_pressure ?? "--") : "--";
+      const ok = typeof cp === "number" && cp >= matchedFac.required_pressure;
+      supplyHtml = `<span class="badge ${ok ? 'badge-success' : 'badge-critical'}">Matched Node ${this.escapeHtml(matchedFac.connected_junction)} (${cp}m)</span>`;
+      supplyBody = `<div class="inspector-item"><strong>Simulated Hydraulic Status:</strong> ${ok ? "Normal / Compliant" : "Affected / Below Minimum Pressure"} (Min ${matchedFac.required_pressure}m)</div>`;
+    }
+
+    const tagsRows = Object.entries(fac.tags || {}).slice(0, 6).map(([k, v]) =>
+      `<span class="badge badge-neutral" style="margin:2px;">${this.escapeHtml(k)}: ${this.escapeHtml(v)}</span>`
+    ).join("");
+
+    insp.innerHTML = `
+      <h4>
+        <span>${m.icon} ${this.escapeHtml(fac.name)}</span>
+        <button type="button" class="inspector-close" onclick="document.getElementById('mapNodeInspector').style.display='none';">&times;</button>
+      </h4>
+      <div style="margin-bottom:8px;">
+        <span class="badge badge-success">Real OpenStreetMap Feature</span>
+        <div class="mt-1">${supplyHtml}</div>
+      </div>
+      <div class="inspector-kv-grid">
+        <div><span class="text-muted">Category:</span><br><strong>${this.escapeHtml(fac.category)}</strong></div>
+        <div><span class="text-muted">OSM ID:</span><br><strong>${this.escapeHtml(fac.osm_type)}/${this.escapeHtml(fac.osm_id)}</strong></div>
+        <div><span class="text-muted">Latitude:</span><br><strong>${Number(fac.lat).toFixed(6)}</strong></div>
+        <div><span class="text-muted">Longitude:</span><br><strong>${Number(fac.lon).toFixed(6)}</strong></div>
+      </div>
+      ${fac.address ? `<div class="small mb-2"><strong>Address:</strong> ${this.escapeHtml(fac.address)}</div>` : ""}
+      ${supplyBody}
+      <div class="mt-2">${tagsRows}</div>
     `;
     insp.style.display = "block";
   }
@@ -1091,19 +1474,26 @@ class AquaPilotApp {
   }
 
   populatePipeSelect(pipes) {
-    const select = document.getElementById("burstPipeSelect");
-    if (!select) return;
-    select.innerHTML = '<option value="">Select a target pipe...</option>';
-    if (Array.isArray(pipes)) {
-      pipes.forEach((p) => {
-        const opt = document.createElement("option");
-        opt.value = p.id;
-        opt.textContent = `Pipe ${p.id} (${p.start_node} → ${p.end_node}, L=${p.length}m, D=${p.diameter}mm)`;
-        select.appendChild(opt);
-      });
-      if (pipes.length > 0) {
-        select.selectedIndex = 1;
+    const fill = (selectEl, defaultFirst = true) => {
+      if (!selectEl) return;
+      selectEl.innerHTML = '<option value="">Select a target pipe...</option>';
+      if (Array.isArray(pipes)) {
+        pipes.forEach((p) => {
+          const opt = document.createElement("option");
+          opt.value = p.id;
+          opt.textContent = `Pipe ${p.id} (${p.start_node} → ${p.end_node}, D=${p.diameter_mm || p.diameter}mm)`;
+          selectEl.appendChild(opt);
+        });
+        if (defaultFirst && pipes.length > 0) {
+          selectEl.selectedIndex = 1;
+        }
       }
+    };
+    fill(document.getElementById("burstPipeSelect"), true);
+    const decSel = document.getElementById("decisionPipeSelect");
+    fill(decSel, true);
+    if (decSel && this.state.activeScenarioPipe) {
+      decSel.value = this.state.activeScenarioPipe;
     }
   }
 
@@ -1412,23 +1802,189 @@ class AquaPilotApp {
     return new NeighbourhoodLayer();
   }
 
+  async _initGoogleSatelliteSession(apiKey) {
+    try {
+      const resp = await fetch(`https://tile.googleapis.com/v1/createSession?key=${encodeURIComponent(apiKey)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mapType: "satellite", language: "en-US", region: "IN" }),
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      if (!data.session) throw new Error("No Map Tiles session returned");
+      this.state.googleTileTemplate = `https://tile.googleapis.com/v1/2dtiles/{z}/{x}/{y}?session=${encodeURIComponent(data.session)}&key=${encodeURIComponent(apiKey)}`;
+      this.showToast("Authorised Google Satellite tile session active.", "success");
+      return true;
+    } catch (err) {
+      this.showToast(`Google Satellite session unavailable (${err.message}). Keeping OpenStreetMap.`, "warning");
+      return false;
+    }
+  }
+
+  _createBaseTileLayer(providerKey, fallbackCanvas, map, isMainMap) {
+    let url = "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png";
+    let attribution = "&copy; OpenStreetMap contributors";
+    let maxZoom = 19;
+
+    if (providerKey === "carto") {
+      url = "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png";
+      attribution = "&copy; OpenStreetMap contributors &copy; CARTO";
+    } else if (providerKey === "satellite") {
+      url = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}";
+      attribution = "&copy; Esri, Maxar, Earthstar Geographics";
+    } else if (providerKey === "google_sat" && this.state.googleTileTemplate) {
+      url = this.state.googleTileTemplate;
+      attribution = "Imagery &copy; Google Maps Platform";
+      maxZoom = 20;
+    }
+
+    const tileLayer = L.tileLayer(url, { attribution, maxZoom });
+    let errCount = 0;
+    tileLayer.on("tileerror", () => {
+      errCount++;
+      if (errCount === 3 && fallbackCanvas && !map.hasLayer(fallbackCanvas)) {
+        fallbackCanvas.addTo(map);
+        if (isMainMap) {
+          const statusStrip = document.getElementById("mapGeoStatusStrip");
+          if (statusStrip) {
+            statusStrip.style.display = "flex";
+            statusStrip.innerHTML = "<span>⚠️ Map tiles temporarily unavailable (offline/blocked). Displaying network coordinates fallback; hydraulic simulations remain fully active.</span>";
+          }
+        }
+      }
+    });
+    return tileLayer;
+  }
+
+  _applyBaseLayerToAllMaps() {
+    const providerKey = this.state.baseLayerKey || "osm";
+    Object.keys(this.state.leafletMaps || {}).forEach((cid) => {
+      const map = this.state.leafletMaps[cid];
+      if (!map) return;
+      const oldBase = this.state.leafletBaseLayers && this.state.leafletBaseLayers[cid];
+      if (oldBase && map.hasLayer(oldBase)) {
+        map.removeLayer(oldBase);
+      }
+      const nextBase = this._createBaseTileLayer(providerKey, null, map, cid === "networkMap");
+      nextBase.addTo(map);
+      if (nextBase.bringToBack) nextBase.bringToBack();
+      if (!this.state.leafletBaseLayers) this.state.leafletBaseLayers = {};
+      this.state.leafletBaseLayers[cid] = nextBase;
+    });
+  }
+
+  renderRealGeoLayer(elements, targetContainerId = "networkMap") {
+    const map = this.state.leafletMaps && this.state.leafletMaps[targetContainerId];
+    const geoGroup = this.state.leafletGeoGroups && this.state.leafletGeoGroups[targetContainerId];
+    const geoData = this.state.realGeoFeatures;
+    if (!map || !geoGroup) return;
+
+    geoGroup.clearLayers();
+    if (!geoData || geoData.provider_status !== "ok") return;
+
+    const isMainMap = targetContainerId === "networkMap";
+    const layers = this.state.mapLayers || {};
+    const filterType = isMainMap ? (this.state.mapFilterType || "All") : "All";
+    const matchByOsmId = {};
+    (geoData.matched_hydraulic_facilities || []).forEach((m) => {
+      if (m.matched && m.osm_facility && m.osm_facility.id) {
+        matchByOsmId[m.osm_facility.id] = m;
+      }
+    });
+
+    const canvasRenderer = L.canvas({ padding: 0.35 });
+
+    // 1. Real OpenStreetMap mapped roads & building footprints
+    if (layers.roadsBuildings !== false) {
+      (geoData.building_footprints || []).forEach((bf) => {
+        if (!Array.isArray(bf.coords) || bf.coords.length < 3) return;
+        const poly = L.polygon(bf.coords, {
+          renderer: canvasRenderer,
+          color: "#94a3b8",
+          weight: 0.9,
+          fillColor: "#cbd5e1",
+          fillOpacity: 0.38,
+        });
+        if (bf.name) {
+          poly.bindTooltip(`🏢 ${bf.name} (${bf.building_kind || "building"})`);
+        }
+        poly.addTo(geoGroup);
+      });
+
+      (geoData.roads || []).forEach((rd) => {
+        if (!Array.isArray(rd.coords) || rd.coords.length < 2) return;
+        const line = L.polyline(rd.coords, {
+          renderer: canvasRenderer,
+          color: "#64748b",
+          weight: rd.highway === "primary" || rd.highway === "secondary" ? 2.0 : 1.0,
+          opacity: 0.28,
+        });
+        if (rd.name) {
+          line.bindTooltip(`🛣️ ${rd.name} (${rd.highway})`, { sticky: true });
+        }
+        line.addTo(geoGroup);
+      });
+    }
+
+    // 2. Real OpenStreetMap mapped facilities (exact GPS coords, NO fabricated hydraulic connections)
+    if (layers.criticalFacilities !== false) {
+      (geoData.facilities || []).forEach((fac) => {
+        if (filterType !== "All") {
+          if (filterType === "Hospital" && fac.category !== "Hospital" && fac.category !== "Clinic") return;
+          else if (filterType !== "Hospital" && fac.category !== filterType) return;
+        }
+        const m = this.getBuildingMeta(fac.category);
+        const matchedInfo = matchByOsmId[fac.id] || null;
+        const matchedRing = matchedInfo ? "border-color:#059669; box-shadow:0 0 0 2px rgba(16,185,129,0.4);" : `border-color:${m.color};`;
+        const pinHtml = `<div class="osm-facility-pin" style="${matchedRing}" title="${this.escapeHtml(fac.name)}">${m.icon}</div>`;
+
+        L.marker([fac.lat, fac.lon], {
+          icon: L.divIcon({
+            className: "",
+            html: pinHtml,
+            iconSize: [22, 22],
+            iconAnchor: [11, 11],
+          }),
+        })
+          .bindTooltip(`${m.icon} <strong>${this.escapeHtml(fac.name)}</strong><br><span style="font-size:10px;">${this.escapeHtml(fac.category)} · Real OSM (${Number(fac.lat).toFixed(4)}, ${Number(fac.lon).toFixed(4)})</span>`)
+          .on("click", () => {
+            if (isMainMap) this.showRealOsmFacilityInspector(fac, matchedInfo);
+          })
+          .addTo(geoGroup);
+      });
+    }
+  }
+
   renderNetworkSchematic(elements, targetContainerId = "networkMap", strategyOverlay = null, forceFit = false) {
     const container = document.getElementById(targetContainerId);
     const isMainMap = targetContainerId === "networkMap";
     const placeholder = isMainMap ? document.getElementById("mapPlaceholder") : null;
     const badge = isMainMap ? document.getElementById("mapModeBadge") : null;
+    const integrityBanner = isMainMap ? document.getElementById("mapIntegrityBanner") : null;
     if (!container || !window.L) return;
     if (placeholder) placeholder.style.display = "none";
 
     const nodes = (elements.junctions || []).concat(elements.reservoirs || [], elements.tanks || []);
     if (!nodes.length) return;
 
-    const isGeo = Boolean(elements.is_geo);
+    const locMeta = elements.location || {};
+    const isGeoNative = Boolean(elements.is_geo);
+    const isSyntheticNet = Boolean(elements.is_synthetic_network ?? !isGeoNative);
+
     if (badge) {
-      badge.textContent = isGeo
-        ? "GIS Street Map (Confirmed Geo Coordinates)"
-        : "Simulated Neighbourhood GIS Map (Non-Geo .inp)";
-      badge.className = isGeo ? "badge badge-success" : "badge badge-info";
+      badge.textContent = isGeoNative
+        ? `Real Map + ${locMeta.crs_label || "WGS84"}`
+        : `Real OSM Map + Anchored Local .inp`;
+      badge.className = isGeoNative ? "badge badge-success" : "badge badge-info";
+    }
+
+    if (integrityBanner) {
+      integrityBanner.style.display = "flex";
+      integrityBanner.className = isSyntheticNet ? "map-integrity-banner" : "map-integrity-banner verified";
+      const anchorStr = `${this.escapeHtml(locMeta.location_name || "Vijayanagar, Mysuru")} (${Number(locMeta.anchor_lat || 12.3333).toFixed(4)}°N, ${Number(locMeta.anchor_lon || 76.6126).toFixed(4)}°E · Scale ${locMeta.scale_m_per_unit || 1} m/unit)`;
+      integrityBanner.innerHTML = isSyntheticNet
+        ? `<span>⚠️ SIMULATED PIPELINE NETWORK — NOT VERIFIED MUNICIPAL INFRASTRUCTURE</span><span style="font-weight:500;">${this.escapeHtml(locMeta.crs_label || "Local X-Y")} &bull; Anchor: ${anchorStr}</span>`
+        : `<span>✅ GEOGRAPHICALLY REFERENCED NETWORK (${this.escapeHtml(locMeta.crs_label || "WGS84")})</span><span style="font-weight:500;">${this.escapeHtml(locMeta.location_name || "")}</span>`;
     }
 
     const layers = this.state.mapLayers || {
@@ -1439,6 +1995,7 @@ class AquaPilotApp {
       valvesPumpsSensors: true,
       criticalFacilities: true,
       affectedAreas: true,
+      simulatedAllocations: false,
     };
 
     const hState = elements.hydraulic_state || {};
@@ -1461,36 +2018,18 @@ class AquaPilotApp {
       hState.localisation_candidates.forEach((c) => { candMap[c.pipe_id] = c; });
     }
 
-    let minX = Math.min(...nodes.map((n) => n.x));
-    let maxX = Math.max(...nodes.map((n) => n.x));
-    let minY = Math.min(...nodes.map((n) => n.y));
-    let maxY = Math.max(...nodes.map((n) => n.y));
-    if (minX === maxX) { minX -= 10; maxX += 10; }
-    if (minY === maxY) { minY -= 10; maxY += 10; }
-
-    let worldBounds;
+    // All nodes now carry real WGS84 lat/lon (native WGS84/UTM or explicitly anchored)
     const nodeLatLngMap = {};
-    if (isGeo) {
-      nodes.forEach((n) => { nodeLatLngMap[n.id] = L.latLng(n.y, n.x); });
-      worldBounds = { minX, maxX, minY, maxY };
-    } else {
-      const spanX = maxX - minX;
-      const spanY = maxY - minY;
-      const aspect = spanX / spanY;
-      const worldH = 600;
-      const worldW = Math.max(450, Math.min(1200, worldH * aspect));
-      nodes.forEach((n) => {
-        const sx = ((n.x - minX) / spanX) * worldW;
-        const sy = ((n.y - minY) / spanY) * worldH;
-        nodeLatLngMap[n.id] = L.latLng(sy, sx);
-      });
-      worldBounds = { minX: 0, maxX: worldW, minY: 0, maxY: worldH };
-    }
+    nodes.forEach((n) => {
+      const lat = n.lat !== undefined ? n.lat : n.y;
+      const lon = n.lon !== undefined ? n.lon : n.x;
+      nodeLatLngMap[n.id] = L.latLng(Number(lat), Number(lon));
+    });
 
     if (!this.state.leafletNodeCoords) this.state.leafletNodeCoords = {};
     this.state.leafletNodeCoords[targetContainerId] = nodeLatLngMap;
 
-    const netKey = `${this.state.activeNetwork ? this.state.activeNetwork.id : 'x'}_${nodes.length}_${isGeo}`;
+    const netKey = `${this.state.activeNetwork ? this.state.activeNetwork.id : 'x'}_${nodes.length}_${locMeta.anchor_lat || 0}_${locMeta.anchor_lon || 0}_${locMeta.scale_m_per_unit || 1}`;
     const existingMap = this.state.leafletMaps[targetContainerId];
     const isSameNetwork = existingMap && this.state.leafletNetworkKey[targetContainerId] === netKey;
 
@@ -1501,49 +2040,44 @@ class AquaPilotApp {
       }
       container.innerHTML = "";
       map = L.map(container, {
-        crs: isGeo ? L.CRS.EPSG3857 : L.CRS.Simple,
+        crs: L.CRS.EPSG3857,
         preferCanvas: true,
         zoomControl: false,
-        minZoom: isGeo ? 2 : -2,
-        maxZoom: isGeo ? 19 : 5,
+        minZoom: 3,
+        maxZoom: 20,
         zoomSnap: 0.25,
-        attributionControl: isGeo,
+        attributionControl: true,
       });
       this.state.leafletMaps[targetContainerId] = map;
       this.state.leafletNetworkKey[targetContainerId] = netKey;
       if (isMainMap) this.state.leafletMap = map;
 
-      if (isGeo) {
-        const fallbackCanvas = this.createNeighbourhoodCanvasLayer(elements, nodeLatLngMap, worldBounds, true);
-        const tileLayer = L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png", {
-          attribution: "© OpenStreetMap & CARTO",
-          maxZoom: 19,
-        });
-        let tileErrCount = 0;
-        tileLayer.on("tileerror", () => {
-          tileErrCount++;
-          if (tileErrCount === 1 && !map.hasLayer(fallbackCanvas)) {
-            fallbackCanvas.addTo(map);
-            if (badge) badge.textContent = "Simulated Neighbourhood Background (Offline Tiles)";
-          }
-        });
-        tileLayer.addTo(map);
-      } else {
-        const bgLayer = this.createNeighbourhoodCanvasLayer(elements, nodeLatLngMap, worldBounds, false);
-        bgLayer.addTo(map);
+      const worldBounds = elements.bounds || { minX: 76.60, maxX: 76.62, minY: 12.32, maxY: 12.34 };
+      const fallbackCanvas = this.createNeighbourhoodCanvasLayer(elements, nodeLatLngMap, worldBounds, true);
+      const baseTileLayer = this._createBaseTileLayer(this.state.baseLayerKey || "osm", fallbackCanvas, map, isMainMap);
+      baseTileLayer.addTo(map);
+      if (!this.state.leafletBaseLayers) this.state.leafletBaseLayers = {};
+      this.state.leafletBaseLayers[targetContainerId] = baseTileLayer;
 
+      if (!this.state.leafletGeoGroups) this.state.leafletGeoGroups = {};
+      this.state.leafletGeoGroups[targetContainerId] = L.layerGroup().addTo(map);
+      this.state.leafletOverlayGroups[targetContainerId] = L.layerGroup().addTo(map);
+
+      if (isSyntheticNet) {
         const WatermarkCtrl = L.Control.extend({
           options: { position: "bottomleft" },
           onAdd() {
             const div = L.DomUtil.create("div", "gis-watermark-pill");
-            div.innerHTML = "Simulated Neighbourhood Background (Non-Geo .inp) &bull; <strong>Solid</strong>: Confirmed Conn. | <strong>Dashed</strong>: Estimated Service Area";
+            div.innerHTML = "Real Map: <strong>OpenStreetMap</strong> | Overlay: <strong>Simulated .inp</strong> (Not Municipal GIS)";
             return div;
           },
         });
         new WatermarkCtrl().addTo(map);
       }
 
-      this.state.leafletOverlayGroups[targetContainerId] = L.layerGroup().addTo(map);
+      if (this.state.realGeoFeatures) {
+        this.renderRealGeoLayer(elements, targetContainerId);
+      }
     } else {
       map.invalidateSize();
     }
@@ -1555,43 +2089,46 @@ class AquaPilotApp {
     const isDense = elements.junctions.length > 25;
     const isVeryDense = elements.junctions.length > 200;
 
-    // 1. Affected & Isolated Areas Layer
+    // 1. Affected & Isolated Areas Layer (radius in meters on L.CRS.EPSG3857)
     if (layers.affectedAreas) {
-      const worldSpan = Math.max(worldBounds.maxX - worldBounds.minX, worldBounds.maxY - worldBounds.minY);
-      const zoneRadius = isGeo ? 120 : (isVeryDense ? worldSpan * 0.012 : (isDense ? worldSpan * 0.038 : worldSpan * 0.075));
+      const zoneRadiusM = isVeryDense ? 18 : (isDense ? 35 : 55);
       elements.junctions.forEach((j) => {
         const ll = nodeLatLngMap[j.id];
         if (!ll) return;
         if (isolatedNodesSet.has(j.id)) {
           L.circle(ll, {
             renderer: canvasRenderer,
-            radius: zoneRadius,
+            radius: zoneRadiusM,
             color: "#7c3aed",
             weight: 1.5,
             dashArray: "5,4",
             fillColor: "#7c3aed",
-            fillOpacity: 0.14,
+            fillOpacity: 0.16,
           }).addTo(overlayGroup);
         } else if (affectedNodesSet.has(j.id) || j.is_abnormal) {
           L.circle(ll, {
             renderer: canvasRenderer,
-            radius: zoneRadius,
+            radius: zoneRadiusM,
             color: "#dc2626",
             weight: 1.4,
             dashArray: "4,3",
             fillColor: "#ef4444",
-            fillOpacity: 0.15,
+            fillOpacity: 0.18,
           }).addTo(overlayGroup);
         }
       });
     }
 
-    // 2. Water Distribution Pipelines Layer
+    // 2. EPANET Water Distribution Pipelines Layer (honoring [VERTICES] routes)
     if (layers.pipesJunctions) {
       elements.pipes.forEach((pipe) => {
         const ll1 = nodeLatLngMap[pipe.start_node];
         const ll2 = nodeLatLngMap[pipe.end_node];
         if (!ll1 || !ll2) return;
+
+        const routePts = Array.isArray(pipe.route_latlngs) && pipe.route_latlngs.length >= 2
+          ? pipe.route_latlngs.map((pt) => L.latLng(pt[0], pt[1]))
+          : [ll1, ll2];
 
         const isBurst = pipe.id === burstPipeId;
         const cand = candMap[pipe.id];
@@ -1606,11 +2143,11 @@ class AquaPilotApp {
         else if (cand) { pColor = "#ea580c"; dash = "9,4"; }
         else if (isRepaired) pColor = "#10b981";
 
-        const baseW = isVeryDense ? 2.2 : (pipe.pipe_class === "trunk" ? 5.2 : (pipe.pipe_class === "distribution" ? 3.6 : 2.5));
+        const baseW = isVeryDense ? 2.2 : (pipe.pipe_class === "trunk" ? 5.2 : (pipe.pipe_class === "distribution" ? 3.8 : 2.6));
         const weight = isSelPipe ? baseW + 2.5 : (isBurst || cand ? baseW + 1.5 : baseW);
 
         if (!isVeryDense) {
-          L.polyline([ll1, ll2], {
+          L.polyline(routePts, {
             renderer: canvasRenderer,
             color: "#ffffff",
             weight: weight + 2.5,
@@ -1619,7 +2156,7 @@ class AquaPilotApp {
           }).addTo(overlayGroup);
         }
 
-        L.polyline([ll1, ll2], {
+        L.polyline(routePts, {
           renderer: canvasRenderer,
           color: isSelPipe ? "#eab308" : pColor,
           weight,
@@ -1630,12 +2167,28 @@ class AquaPilotApp {
           .on("click", () => { if (isMainMap) this.selectMapPipe(pipe.id); })
           .addTo(overlayGroup);
 
-        const midLL = L.latLng((ll1.lat + ll2.lat) / 2, (ll1.lng + ll2.lng) / 2);
+        const midIdx = Math.floor(routePts.length / 2);
+        const midLL = routePts.length > 2
+          ? routePts[midIdx]
+          : L.latLng((ll1.lat + ll2.lat) / 2, (ll1.lng + ll2.lng) / 2);
+
+        const inlineClosed = Array.from(closedValvesSet).some((v) => v === pipe.id || v.startsWith(`${pipe.id} (`));
+        if (inlineClosed) {
+          L.marker(midLL, {
+            icon: L.divIcon({
+              className: "",
+              html: `<div style="background:#dc2626;color:#fff;border:1.5px solid #fff;border-radius:4px;padding:1px 5px;font-size:9.5px;font-weight:800;box-shadow:0 1px 4px rgba(0,0,0,0.3);white-space:nowrap;">✕ ${this.escapeHtml(pipe.id)} Gate</div>`,
+              iconSize: [68, 16],
+              iconAnchor: [34, 8],
+            }),
+          }).bindTooltip(`Closed Isolation Gate on Pipe ${this.escapeHtml(pipe.id)}`).addTo(overlayGroup);
+        }
+
         if (isBurst && !isIsolated) {
           L.marker(midLL, {
             icon: L.divIcon({
               className: "",
-              html: `<div style="background:#fee2e2;border:2px solid #dc2626;border-radius:50%;width:24px;height:24px;display:flex;align-items:center;justify-content:center;font-size:13px;box-shadow:0 2px 6px rgba(220,38,38,0.4);">💥</div>`,
+              html: `<div style="background:#fee2e2;border:2px solid #dc2626;border-radius:50%;width:24px;height:24px;display:flex;align-items:center;justify-content:center;font-size:13px;box-shadow:0 2px 6px rgba(220,38,38,0.4);" title="Simulated Ground-Truth Burst Pipe">💥</div>`,
               iconSize: [24, 24],
               iconAnchor: [12, 12],
             }),
@@ -1644,9 +2197,9 @@ class AquaPilotApp {
           L.marker(midLL, {
             icon: L.divIcon({
               className: "",
-              html: `<div style="background:#ea580c;color:#fff;padding:1px 5px;border-radius:4px;font-size:9.5px;font-weight:700;white-space:nowrap;border:1px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,0.25);">#${cand.rank} ${this.escapeHtml(pipe.id)} (${cand.matching_error}m)</div>`,
-              iconSize: [70, 18],
-              iconAnchor: [35, 9],
+              html: `<div style="background:#ea580c;color:#fff;padding:1px 5px;border-radius:4px;font-size:9.5px;font-weight:700;white-space:nowrap;border:1px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,0.25);">Cand #${cand.rank} ${this.escapeHtml(pipe.id)} (${cand.matching_error}m)</div>`,
+              iconSize: [86, 18],
+              iconAnchor: [43, 9],
             }),
           }).on("click", () => { if (isMainMap) this.selectMapPipe(pipe.id); }).addTo(overlayGroup);
         } else if (layers.pipeIds && (!isVeryDense && (!isDense || isSelPipe || pipe.pipe_class === "trunk"))) {
@@ -1663,16 +2216,20 @@ class AquaPilotApp {
       });
     }
 
-    // 3. Service Connections & Building/Facility Markers
+    // 3. Verified Service Connections (ONLY confirmed non-synthetic records) & Optional Simulated Node Allocations
+    const showSimAllocs = isMainMap && Boolean(layers.simulatedAllocations);
+    const verifiedAndShownBuildings = buildings.filter((b) => {
+      if (b.connection_kind === "confirmed" && !b.is_synthetic) return true;
+      return showSimAllocs;
+    });
+
     const byNode = {};
-    buildings.forEach((b) => {
+    verifiedAndShownBuildings.forEach((b) => {
       if (!byNode[b.connected_node]) byNode[b.connected_node] = [];
       byNode[b.connected_node].push(b);
     });
 
-    const worldSpan = Math.max(worldBounds.maxX - worldBounds.minX, worldBounds.maxY - worldBounds.minY);
-    const bRadBase = isGeo ? 0.00045 : (isVeryDense ? worldSpan * 0.008 : (isDense ? worldSpan * 0.032 : worldSpan * 0.068));
-
+    const bRadDeg = isVeryDense ? 0.00018 : (isDense ? 0.00032 : 0.00045);
     const bPositions = [];
     Object.keys(byNode).forEach((nodeId, nIdx) => {
       const nLL = nodeLatLngMap[nodeId];
@@ -1682,7 +2239,7 @@ class AquaPilotApp {
       items.forEach((b, k) => {
         const angle = baseAngle + (2 * Math.PI * k) / Math.max(1, items.length);
         const ring = k < 4 ? 1 : 1.4;
-        const r = bRadBase * ring;
+        const r = bRadDeg * ring;
         const bLL = L.latLng(nLL.lat + Math.sin(angle) * r, nLL.lng + Math.cos(angle) * r);
         bPositions.push({ b, bLL, nLL });
       });
@@ -1690,19 +2247,37 @@ class AquaPilotApp {
 
     bPositions.forEach(({ b, bLL, nLL }) => {
       const m = this.getBuildingMeta(b.building_type);
-      if (m.isCritical && !layers.criticalFacilities) return;
-      if (!m.isCritical && !layers.roadsBuildings) return;
       if (filterType !== "All" && b.building_type !== filterType) return;
-
       const isNodeSel = selectedNode && selectedNode === b.connected_node;
+      const isVerified = b.connection_kind === "confirmed" && !b.is_synthetic;
+
       L.polyline([nLL, bLL], {
         renderer: canvasRenderer,
-        color: isNodeSel ? "#eab308" : m.color,
-        weight: isNodeSel ? 2.6 : (b.connection_kind === "confirmed" ? 2.0 : 1.4),
-        dashArray: b.connection_kind === "confirmed" ? null : "4,3",
-        opacity: selectedNode ? (isNodeSel ? 0.98 : 0.18) : (b.connection_kind === "confirmed" ? 0.9 : 0.72),
+        color: isNodeSel ? "#eab308" : (isVerified ? "#0f766e" : "#7c3aed"),
+        weight: isNodeSel ? 2.5 : (isVerified ? 2.0 : 1.3),
+        dashArray: isVerified ? null : "4,3",
+        opacity: isVerified ? 0.9 : 0.72,
         interactive: false,
       }).addTo(overlayGroup);
+
+      const isHouse = b.building_type === "House";
+      const pinHtml = `
+        <div class="gis-building-pin">
+          <div class="gis-building-badge ${isHouse ? 'house-pin dense' : ''} ${!isVerified ? 'simulated-badge' : ''}" style="border-color:${isVerified ? m.color : '#7c3aed'};">${m.icon}</div>
+          ${!isHouse ? `<span class="gis-building-caption">${this.escapeHtml(b.name)}${isVerified ? "" : " (Sim)"}</span>` : ""}
+        </div>
+      `;
+      L.marker(bLL, {
+        icon: L.divIcon({
+          className: "",
+          html: pinHtml,
+          iconSize: [isHouse ? 16 : 96, isHouse ? 16 : 36],
+          iconAnchor: [isHouse ? 8 : 48, 10],
+        }),
+      })
+        .bindTooltip(`${m.icon} ${b.name} (${isVerified ? 'Verified Service Link' : 'Simulated Node Allocation'}) · Node ${b.connected_node}`)
+        .on("click", () => { if (isMainMap) this.showBuildingInspector(b); })
+        .addTo(overlayGroup);
     });
 
     // 4. Valves, Pumps & Sensors Layer
@@ -1735,7 +2310,7 @@ class AquaPilotApp {
             iconSize: [36, 16],
             iconAnchor: [18, 8],
           }),
-        }).bindPopup(`<strong>Valve ${this.escapeHtml(valve.id)} (${valve.valve_type})</strong><br>Status: ${isClosed ? 'CLOSED' : valve.status}`).addTo(overlayGroup);
+        }).bindPopup(`<strong>Valve ${this.escapeHtml(valve.id)} (${valve.valve_type})</strong><br>Status: ${isClosed ? 'CLOSED (Simulated)' : valve.status}`).addTo(overlayGroup);
       });
 
       (elements.sensors || []).forEach((sen) => {
@@ -1764,8 +2339,8 @@ class AquaPilotApp {
             icon: L.divIcon({
               className: "",
               html: `<div class="gis-building-pin"><div class="gis-building-badge" style="border-color:#10b981;background:#ecfdf5;">🌊</div>${layers.nodeIds ? `<span class="gis-building-caption">${this.escapeHtml(node.id)}${isDense ? "" : " (Reservoir)"}</span>` : ""}</div>`,
-              iconSize: [isDense ? 48 : 70, 34],
-              iconAnchor: [isDense ? 24 : 35, 14],
+              iconSize: [isDense ? 48 : 74, 34],
+              iconAnchor: [isDense ? 24 : 37, 14],
             }),
           }).bindPopup(`<strong>🌊 Reservoir ${this.escapeHtml(node.id)}</strong><br>Base Head: ${node.base_head} m`).addTo(overlayGroup);
         } else if (node.type === "tank") {
@@ -1789,7 +2364,7 @@ class AquaPilotApp {
 
           const marker = L.circleMarker(ll, {
             renderer: canvasRenderer,
-            radius: isVeryDense ? 3.2 : (isSel ? 8.5 : (isDense ? 4.8 : 6.8)),
+            radius: isVeryDense ? 3.2 : (isSel ? 8.5 : (isDense ? 4.8 : 6.5)),
             color: "#ffffff",
             weight: isVeryDense ? 0.8 : (isDense ? 1.3 : 1.8),
             fillColor: fill,
@@ -1812,64 +2387,7 @@ class AquaPilotApp {
       });
     }
 
-    // 6. Facility & Building Markers Layer
-    bPositions.forEach(({ b, bLL }) => {
-      const m = this.getBuildingMeta(b.building_type);
-      if (m.isCritical && !layers.criticalFacilities) return;
-      if (!m.isCritical && !layers.roadsBuildings) return;
-      if (filterType !== "All" && b.building_type !== filterType) return;
-
-      const isNodeSel = selectedNode && selectedNode === b.connected_node;
-      let protCls = "";
-      if (m.isCritical && (strategyOverlay || hState.phase === "burst" || hState.phase === "localised" || hState.phase === "repaired")) {
-        const jObj = (elements.junctions || []).find((j) => j.id === b.connected_node);
-        const curP = overlayPressures ? overlayPressures[b.connected_node] : (jObj ? jObj.current_pressure : 30);
-        if (typeof curP === "number") {
-          protCls = curP >= b.required_pressure ? "prot-ok" : "prot-warn";
-        }
-      }
-
-      if (isVeryDense && b.building_type === "House") {
-        L.circleMarker(bLL, {
-          renderer: canvasRenderer,
-          radius: 3.2,
-          color: "#64748b",
-          weight: 0.7,
-          fillColor: "#fef3c7",
-          fillOpacity: 0.9,
-        })
-          .bindTooltip(`${m.icon} ${b.name} (Node ${b.connected_node})`)
-          .on("click", () => { if (isMainMap) this.selectMapBuilding(b.id); })
-          .addTo(overlayGroup);
-        return;
-      }
-
-      const isHouse = b.building_type === "House";
-      const showCaption = !isHouse && (layers.nodeIds || isNodeSel || m.isCritical) && (!isDense || b.building_type === "Hospital" || b.building_type === "Fire Station" || isNodeSel);
-      const shortName = b.name.replace("City General ", "").replace("Metro Central ", "").replace("Municipal Supply ", "");
-      const pinHtml = `
-        <div class="gis-building-pin" style="opacity:${selectedNode && !isNodeSel ? 0.35 : 1};">
-          <div class="gis-building-badge ${isHouse ? (isDense ? 'house-pin dense' : 'house-pin') : ''} ${protCls}" style="border-color:${isNodeSel ? '#eab308' : m.color};">${m.icon}</div>
-          ${showCaption ? `<span class="gis-building-caption">${this.escapeHtml(shortName)}</span>` : ""}
-        </div>
-      `;
-
-      const pinW = isHouse && isDense ? 14 : (showCaption ? 86 : 24);
-      const pinH = isHouse && isDense ? 14 : (showCaption ? 38 : 24);
-      L.marker(bLL, {
-        icon: L.divIcon({
-          className: "",
-          html: pinHtml,
-          iconSize: [pinW, pinH],
-          iconAnchor: [pinW / 2, isHouse && isDense ? 7 : 12],
-        }),
-      })
-        .bindTooltip(`${m.icon} ${b.name} (${b.building_type}) · Node ${b.connected_node} [${b.connection_kind === 'confirmed' ? 'Confirmed' : 'Estimated'}]`)
-        .on("click", () => { if (isMainMap) this.selectMapBuilding(b.id); })
-        .addTo(overlayGroup);
-    });
-
-    const allLatLngs = Object.values(nodeLatLngMap).concat(bPositions.slice(0, 200).map((x) => x.bLL));
+    const allLatLngs = Object.values(nodeLatLngMap);
     if (allLatLngs.length) {
       const bounds = L.latLngBounds(allLatLngs);
       this.state.leafletBounds[targetContainerId] = bounds;
@@ -2579,61 +3097,134 @@ class AquaPilotApp {
       }
     });
 
+    const decPipeSel = document.getElementById("decisionPipeSelect");
+    if (decPipeSel) {
+      decPipeSel.addEventListener("change", () => {
+        if (decPipeSel.value) {
+          this.state.activeScenarioPipe = decPipeSel.value;
+          const targetBadge = document.getElementById("decisionTargetPipe");
+          if (targetBadge) targetBadge.textContent = `Target Pipe ${decPipeSel.value}`;
+        }
+      });
+    }
+
     if (compBtn) {
       compBtn.addEventListener("click", async () => {
         compBtn.disabled = true;
-        compBtn.textContent = "Simulating Strategies...";
+        compBtn.textContent = "Optimising & Simulating...";
 
         try {
+          const selectedPipe = (document.getElementById("decisionPipeSelect")?.value || this.state.activeScenarioPipe || "").trim() || null;
+          const hoursVal = parseFloat(document.getElementById("decisionHoursInput")?.value);
+          const minFacRaw = document.getElementById("decisionMinFacilityPInput")?.value;
+          const minFacVal = minFacRaw !== undefined && minFacRaw !== "" ? parseFloat(minFacRaw) : null;
+
           const res = await fetch(`${this.apiBase}/api/decision/compare`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               scenario_id: this.state.activeScenarioId,
-              candidate_pipe_id: this.state.activeScenarioPipe,
+              candidate_pipe_id: selectedPipe,
+              simulation_hours: Number.isNaN(hoursVal) ? 24.0 : hoursVal,
+              min_facility_pressure_override: (minFacVal !== null && !Number.isNaN(minFacVal)) ? minFacVal : null,
             }),
           });
 
-          if (!res.ok) throw new Error("Strategy comparison failed");
+          if (!res.ok) {
+            const errBody = await res.json().catch(() => ({}));
+            throw new Error(errBody.detail || "Strategy comparison failed");
+          }
           const data = await res.json();
-          const strats = data.strategies;
+          const strats = data.strategies || [];
+          if (data.evaluated_pipe) {
+            this.state.activeScenarioPipe = data.evaluated_pipe;
+            const targetBadge = document.getElementById("decisionTargetPipe");
+            if (targetBadge) targetBadge.textContent = `Pipe ${data.evaluated_pipe}`;
+            if (decPipeSel) decPipeSel.value = data.evaluated_pipe;
+          }
 
-          const formatFacSummary = (strat, fallbackBadge) => {
-            const impacts = strat.facility_impact || [];
-            if (!impacts.length) return fallbackBadge;
-            const prim = impacts[0];
-            const violatedCount = impacts.filter((i) => !i.compliant).length;
-            if (violatedCount > 0) {
-              return `<span class="badge badge-critical">${violatedCount}/${impacts.length} Violated (${prim.pressure_m}m)</span>`;
+          const fmtLoss = (s) => {
+            if (!s || !s.simulation_succeeded || s.water_loss_rate_m3_h === null || s.water_loss_rate_m3_h === undefined) {
+              return "Unavailable";
             }
-            return `<span class="badge badge-success">All ${impacts.length} Protected (${prim.pressure_m}m)</span>`;
+            const tot = s.total_water_lost_m3 !== null && s.total_water_lost_m3 !== undefined ? s.total_water_lost_m3 : s.burst_water_loss;
+            return `${s.water_loss_rate_m3_h} m³/h (${tot} m³)`;
           };
 
-          // Strategy A
-          const sA = strats.find((s) => s.strategy_name.includes("Do Nothing")) || strats[0];
-          document.getElementById("lossDoNothing").textContent = `${sA.burst_water_loss} m³`;
-          document.getElementById("unservedDoNothing").textContent = `${sA.unserved_demand} m³`;
-          const pA0 = (sA.facility_impact && sA.facility_impact[0]) ? sA.facility_impact[0].pressure_m : 16.2;
-          document.getElementById("hospitalDoNothing").innerHTML = `<span class="badge badge-warning">Leak Active (${pA0}m)</span>`;
-          document.getElementById("feasibilityDoNothing").innerHTML = `<span class="badge badge-critical">${sA.feasibility ? "Feasible" : "Infeasible"}</span>`;
+          const formatFacSummary = (strat) => {
+            const impacts = strat.facility_impact || [];
+            if (!strat.simulation_succeeded) return '<span class="badge badge-neutral">Unavailable</span>';
+            if (!impacts.length) return '<span class="badge badge-neutral">None Registered</span>';
+            const violatedCount = impacts.filter((i) => !i.compliant).length;
+            const minP = strat.min_critical_pressure_m !== null && strat.min_critical_pressure_m !== undefined ? `${strat.min_critical_pressure_m}m` : "--";
+            if (violatedCount > 0) {
+              return `<span class="badge badge-critical">${violatedCount}/${impacts.length} Violated (Min ${minP})</span>`;
+            }
+            return `<span class="badge badge-success">All ${impacts.length} Protected (Min ${minP})</span>`;
+          };
 
-          // Strategy B
-          const sB = strats.find((s) => s.strategy_name.includes("Nearest")) || strats[1];
-          document.getElementById("lossNearest").textContent = `${sB.burst_water_loss} m³`;
-          document.getElementById("unservedNearest").textContent = `${sB.unserved_demand} m³`;
-          document.getElementById("valvesNearest").textContent = sB.valves_closed.join(", ") || "Valve V1";
-          document.getElementById("hospitalNearest").innerHTML = formatFacSummary(sB, '<span class="badge badge-critical">Violated (&lt;20m)</span>');
-          document.getElementById("feasibilityNearest").innerHTML = sB.feasibility
-            ? '<span class="badge badge-warning">Sub-Optimal (High Unserved)</span>'
-            : '<span class="badge badge-critical">Rejected (Facility Impact)</span>';
+          const formatStatusBadge = (s) => {
+            const st = s.optimality_status || s.status_label || (s.feasibility ? "FEASIBLE" : "INFEASIBLE");
+            const cls = s.feasibility
+              ? "badge-success"
+              : (st === "PARTIALLY EFFECTIVE" ? "badge-warning" : "badge-critical");
+            const optText = s.evaluated_combinations > 1 ? ` · ${s.evaluated_combinations} eval` : "";
+            return `<span class="badge ${cls}">${s.overall_score}/100 · ${this.escapeHtml(st)}${optText}</span>`;
+          };
 
-          // Strategy C
-          const sC = strats.find((s) => s.strategy_name.includes("Optimised") || s.is_recommended) || strats[2];
-          document.getElementById("lossOptimised").textContent = `${sC.burst_water_loss} m³`;
-          document.getElementById("unservedOptimised").textContent = `${sC.unserved_demand} m³`;
-          document.getElementById("valvesOptimised").textContent = sC.valves_closed.join(", ");
-          document.getElementById("hospitalOptimised").innerHTML = formatFacSummary(sC, '<span class="badge badge-success">Protected (24.8m)</span>');
-          document.getElementById("feasibilityOptimised").innerHTML = '<span class="badge badge-success">Feasible & Optimal</span>';
+          const updateCard = (cardId, tagId, lossId, unservedId, valvesId, nodesId, hospId, feasId, reasonId, s, fallbackTag) => {
+            const card = document.getElementById(cardId);
+            const tag = document.getElementById(tagId);
+            if (card) card.classList.toggle("recommended", Boolean(s.is_recommended && s.feasibility));
+            if (tag) {
+              if (s.is_recommended && s.feasibility) {
+                tag.textContent = s.optimality_status ? `Recommended · ${s.optimality_status}` : "Recommended";
+                tag.className = "strategy-tag bg-green text-white";
+              } else {
+                tag.textContent = s.status_label || fallbackTag;
+                tag.className = "strategy-tag";
+              }
+            }
+            const lossEl = document.getElementById(lossId);
+            if (lossEl) {
+              lossEl.textContent = fmtLoss(s);
+              lossEl.className = s.feasibility ? "text-green" : "text-red";
+            }
+            const unsEl = document.getElementById(unservedId);
+            if (unsEl) unsEl.textContent = s.simulation_succeeded ? `${s.unserved_demand} m³` : "Unavailable";
+            const valEl = document.getElementById(valvesId);
+            if (valEl) valEl.textContent = (s.valves_closed && s.valves_closed.length) ? s.valves_closed.join(", ") : `None (${s.status_label || "No Closure"})`;
+            const ndEl = document.getElementById(nodesId);
+            if (ndEl) ndEl.textContent = s.simulation_succeeded ? `${s.affected_demand_nodes ?? 0} nodes · ${s.violation_duration_hours ?? 0} h` : "Unavailable";
+            const hEl = document.getElementById(hospId);
+            if (hEl) hEl.innerHTML = formatFacSummary(s);
+            const fEl = document.getElementById(feasId);
+            if (fEl) fEl.innerHTML = formatStatusBadge(s);
+            const rEl = document.getElementById(reasonId);
+            if (rEl) rEl.textContent = s.rejection_reason || (s.is_recommended ? "Best feasible hydraulic outcome." : "");
+          };
+
+          const sA = strats[0];
+          const sB = strats[1];
+          const sC = strats[2];
+          if (sA) updateCard("stratCardDoNothing", "tagDoNothing", "lossDoNothing", "unservedDoNothing", "valvesDoNothing", "nodesDoNothing", "hospitalDoNothing", "feasibilityDoNothing", "reasonDoNothing", sA, "Baseline Burst");
+          if (sB) updateCard("stratCardNearest", "tagNearest", "lossNearest", "unservedNearest", "valvesNearest", "nodesNearest", "hospitalNearest", "feasibilityNearest", "reasonNearest", sB, "Heuristic");
+          if (sC) updateCard("stratCardOptimised", "tagOptimised", "lossOptimised", "unservedOptimised", "valvesOptimised", "nodesOptimised", "hospitalOptimised", "feasibilityOptimised", "reasonOptimised", sC, "Optimiser");
+
+          const decBanner = document.getElementById("decisionFeasibilityBanner");
+          if (decBanner) {
+            decBanner.style.display = "flex";
+            if (data.has_feasible_solution && data.recommended_strategy) {
+              decBanner.className = "map-integrity-banner verified mb-3";
+              decBanner.innerHTML = `<span>✅ Recommended Strategy: <strong>${this.escapeHtml(data.recommended_strategy)}</strong></span><span>${this.escapeHtml(data.explanation)}</span>`;
+            } else {
+              decBanner.className = "map-integrity-banner mb-3";
+              decBanner.innerHTML = `<span>⚠️ NO FEASIBLE ISOLATION STRATEGY FOUND for Pipe ${this.escapeHtml(data.evaluated_pipe)}</span><span>${this.escapeHtml(data.explanation)}</span>`;
+            }
+          }
+
+          this.renderDecisionAnalysisDetails(data);
+          this.renderGeminiValidationPanel(data.ai_validation || {}, data.validation_warnings || []);
 
           this.state.decisionStrategies = strats;
           this.state.decisionNodeComparisons = data.node_comparisons || [];
@@ -2642,10 +3233,17 @@ class AquaPilotApp {
             await this.loadNetworkElements();
           }
           this.renderDecisionNodeComparisons(this.state.decisionNodeComparisons);
-          this.selectDecisionMapStrategy(2);
 
-          if (approveBtn) approveBtn.disabled = false;
-          this.showToast(`Decision Arena evaluated all ${this.state.decisionNodeComparisons.length} network nodes & connected buildings!`, "success");
+          const recIdx = strats.findIndex((s) => s.is_recommended && s.feasibility);
+          this.selectDecisionMapStrategy(recIdx >= 0 ? recIdx : 0);
+
+          if (approveBtn) {
+            approveBtn.disabled = false;
+            approveBtn.textContent = data.has_feasible_solution
+              ? "Approve Recommended Response & Escalate Incident"
+              : "⚠️ Escalate Manual Emergency Response (No Feasible Auto-Isolation)";
+          }
+          this.showToast(`Decision Arena evaluated Pipe ${data.evaluated_pipe} across ${this.state.decisionNodeComparisons.length} nodes!`, data.has_feasible_solution ? "success" : "warning");
         } catch (err) {
           this.showToast(`Decision error: ${err.message}`, "error");
         } finally {
@@ -2689,6 +3287,84 @@ class AquaPilotApp {
     if (this.state.networkElements && document.getElementById("decisionStrategyMap")) {
       this.renderNetworkSchematic(this.state.networkElements, "decisionStrategyMap", strat);
     }
+  }
+
+  renderDecisionAnalysisDetails(data) {
+    const listEl = document.getElementById("decisionHighlightsList");
+    const facBody = document.getElementById("decisionFacilityImpactBody");
+    const strats = data.strategies || [];
+    const highlights = data.comparison_highlights || [];
+    if (listEl) {
+      listEl.innerHTML = highlights.length
+        ? highlights.map((h) => `<li>${this.escapeHtml(h)}</li>`).join("")
+        : `<li>${this.escapeHtml(data.explanation || "Comparison complete.")}</li>`;
+    }
+    const targetStrat = strats.find((s) => s.is_recommended && s.feasibility) || strats[2] || strats[0];
+    if (facBody && targetStrat) {
+      const imps = targetStrat.facility_impact || [];
+      if (!imps.length) {
+        facBody.innerHTML = '<tr><td colspan="7" class="text-center text-muted">No critical facilities evaluated.</td></tr>';
+      } else {
+        facBody.innerHTML = imps.map((f) => {
+          const badge = f.compliant
+            ? `<span class="badge badge-success">${this.escapeHtml(f.status)}</span>`
+            : `<span class="badge badge-critical">${this.escapeHtml(f.status)} (${f.duration_below_required_hours ?? 0}h)</span>`;
+          return `
+            <tr>
+              <td><strong>${this.escapeHtml(f.name)}</strong>${f.is_verified ? "" : ' <span class="badge badge-neutral">Sim</span>'}</td>
+              <td>${this.escapeHtml(f.node_id)}</td>
+              <td>${f.baseline_pressure_m ?? "--"} m</td>
+              <td>${f.post_burst_pressure_m ?? "--"} m</td>
+              <td><strong>${f.pressure_m ?? "--"} m</strong></td>
+              <td>${f.required_pressure_m ?? "--"} m</td>
+              <td>${badge}</td>
+            </tr>
+          `;
+        }).join("");
+      }
+    }
+  }
+
+  renderGeminiValidationPanel(ai, warnings) {
+    const badge = document.getElementById("geminiConsistencyBadge");
+    const body = document.getElementById("geminiValidationBody");
+    if (!body) return;
+    const allWarn = warnings && warnings.length ? warnings : (ai.validation_warnings || []);
+    const cStatus = ai.consistency_status || "UNAVAILABLE";
+
+    if (badge) {
+      badge.textContent = cStatus;
+      badge.className = cStatus === "CONSISTENT"
+        ? "badge badge-success"
+        : (cStatus === "VALIDATION_WARNING" ? "badge badge-warning" : "badge badge-neutral");
+    }
+
+    const warnHtml = allWarn.length
+      ? `<div class="portal-desc-box" style="border-left-color:#d97706; background:#fffbeb; color:#92400e;"><strong>Validation Warnings:</strong><ul>${allWarn.map((w) => `<li>${this.escapeHtml(w)}</li>`).join("")}</ul></div>`
+      : "";
+
+    if (!ai.enabled) {
+      body.innerHTML = `
+        ${warnHtml}
+        <div class="badge badge-neutral mb-2">${this.escapeHtml(ai.label || "AI Validation Unavailable")}</div>
+        <p class="small text-muted">
+          Decision Arena calculations ran deterministically using WNTR/EPANET, NetworkX, and SciPy. Configure <code>GEMINI_API_KEY</code> in <code>backend/.env</code> to enable secondary Gemini consistency checks and plain-language explanations.
+        </p>
+      `;
+      return;
+    }
+
+    body.innerHTML = `
+      <div class="mb-2"><span class="badge badge-info">🤖 ${this.escapeHtml(ai.label || "AI-Generated Explanation")}</span></div>
+      ${warnHtml}
+      <div class="small" style="line-height:1.5;">
+        ${ai.executive_summary ? `<p><strong>Summary:</strong> ${this.escapeHtml(ai.executive_summary)}</p>` : ""}
+        ${ai.valve_selection_reasoning ? `<p class="mt-2"><strong>Valve Reasoning:</strong> ${this.escapeHtml(ai.valve_selection_reasoning)}</p>` : ""}
+        ${ai.tradeoff_analysis ? `<p class="mt-2"><strong>Trade-Offs:</strong> ${this.escapeHtml(ai.tradeoff_analysis)}</p>` : ""}
+        ${ai.alternative_comparison ? `<p class="mt-2"><strong>Alternative Comparison:</strong> ${this.escapeHtml(ai.alternative_comparison)}</p>` : ""}
+        ${ai.facility_protection_summary ? `<p class="mt-2"><strong>Critical Facilities:</strong> ${this.escapeHtml(ai.facility_protection_summary)}</p>` : ""}
+      </div>
+    `;
   }
 
   renderDecisionNodeComparisons(rows) {

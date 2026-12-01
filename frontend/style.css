@@ -1382,3 +1382,99 @@ body {
   padding: 5px 10px;
   font-size: 12.5px;
 }
+
+/* Geographic Location Selector & Data Integrity Banners */
+.location-selector-box {
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: var(--radius-sm);
+  padding: 10px;
+}
+
+.geo-search-results {
+  margin-top: 6px;
+  max-height: 150px;
+  overflow-y: auto;
+  border: 1px solid #cbd5e1;
+  border-radius: 5px;
+  background: #ffffff;
+}
+
+.geo-search-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 6px 8px;
+  border: none;
+  border-bottom: 1px solid #f1f5f9;
+  background: #ffffff;
+  font-size: 11.5px;
+  color: #1e293b;
+  cursor: pointer;
+}
+
+.geo-search-item:hover {
+  background: #e0f2fe;
+}
+
+.confirmed-location-card {
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-left: 3px solid #0284c7;
+  border-radius: 4px;
+  padding: 6px 8px;
+  line-height: 1.35;
+}
+
+.map-integrity-banner {
+  background: #fffbeb;
+  border-top: 1px solid #fcd34d;
+  border-bottom: 1px solid #fcd34d;
+  color: #92400e;
+  padding: 6px 14px;
+  font-size: 11.5px;
+  font-weight: 700;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.map-integrity-banner.verified {
+  background: #ecfdf5;
+  border-color: #6ee7b7;
+  color: #065f46;
+}
+
+.map-geo-status-strip {
+  background: #f1f5f9;
+  border-bottom: 1px solid #e2e8f0;
+  color: #334155;
+  padding: 4px 14px;
+  font-size: 11px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.osm-facility-pin {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2px solid #0f766e;
+  box-shadow: 0 2px 5px rgba(15, 23, 42, 0.25);
+  font-size: 11.5px;
+}
+
+.osm-facility-pin.simulated-badge {
+  border-style: dashed;
+  border-color: #7c3aed;
+  background: #faf5ff;
+}
