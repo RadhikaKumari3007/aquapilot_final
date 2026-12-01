@@ -1,0 +1,1159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+  <meta http-equiv="Pragma" content="no-cache" />
+  <meta http-equiv="Expires" content="0" />
+  <title>AquaPilot — Simulate. Compare. Decide.</title>
+  <!-- Leaflet CSS -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
+  <!-- Custom CSS -->
+  <link rel="stylesheet" href="style.css?v=20261201_gis5">
+  <!-- Chart.js -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.2/dist/chart.umd.min.js"></script>
+  <!-- Leaflet JS -->
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+</head>
+<body>
+  <!-- DEDICATED PORTAL LOGIN SCREEN -->
+  <div id="portalLoginScreen" class="portal-login-screen">
+    <div class="login-modal-card">
+      <div class="login-brand-header">
+        <div class="login-logo-icon">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"></path>
+          </svg>
+        </div>
+        <h2>AquaPilot Portal Gateway</h2>
+        <p class="tagline">Simulate. Compare. Decide. &bull; Select Your Operating Dashboard</p>
+      </div>
+
+      <div class="portal-selector-tabs">
+        <button class="portal-tab active" id="tabAuthorityLogin" type="button">
+          🏛️ Central Command (Authority)
+        </button>
+        <button class="portal-tab engineer-tab" id="tabEngineerLogin" type="button">
+          👷 Field Response Engineer
+        </button>
+      </div>
+
+      <!-- PORTAL 1: AUTHORITY LOGIN FORM -->
+      <form id="authorityLoginForm" class="login-form">
+        <div class="portal-desc-box">
+          <strong>Municipal Authority & Central Command</strong>
+          <p>Access hydraulic digital twin simulation, real-time sensor monitoring, burst localisation, decision arena, and dispatch work orders to field crews.</p>
+        </div>
+
+        <div class="form-group mt-2">
+          <label>Operator Email / User ID</label>
+          <input type="text" id="authUsernameInput" class="form-control" value="operator@aquapilot.gov" placeholder="e.g. operator@aquapilot.gov" required>
+        </div>
+
+        <div class="form-group mt-2">
+          <label>Operator Password</label>
+          <input type="password" id="authPasswordInput" class="form-control" value="aquapilot2026" placeholder="Enter password" required>
+        </div>
+
+        <div class="login-actions mt-3">
+          <button type="submit" class="btn btn-primary w-100" id="submitAuthorityLoginBtn">
+            🏛️ Access Central Command Dashboard
+          </button>
+        </div>
+      </form>
+
+      <!-- PORTAL 2: FIELD ENGINEER LOGIN FORM -->
+      <form id="engineerLoginForm" class="login-form" style="display:none;">
+        <div class="portal-desc-box engineer-box">
+          <strong>Field Response & Repair Hub</strong>
+          <p>Field engineers view assigned emergency pipeline work orders, acknowledge incidents, update on-site arrival, and report repair completion.</p>
+        </div>
+
+        <div class="form-group mt-2">
+          <label>Select Field Engineer Identity</label>
+          <select id="engineerSelectLogin" class="form-control">
+            <option value="1">Sarah Connor (ID: 1) — Valves & Hydraulics Specialist</option>
+            <option value="2">David Miller (ID: 2) — Pipe Replacement Specialist</option>
+          </select>
+        </div>
+
+        <div class="form-group mt-2">
+          <label>Engineer Access PIN / Password</label>
+          <input type="password" id="engPasswordInput" class="form-control" value="engineer123" placeholder="Enter PIN / password" required>
+        </div>
+
+        <div class="login-actions mt-3">
+          <button type="submit" class="btn btn-primary w-100" id="submitEngineerLoginBtn" style="background:#059669; border-color:#059669;">
+            👷 Access Field Engineer Dashboard
+          </button>
+        </div>
+      </form>
+
+      <div class="login-footer-info">
+        <small class="text-muted">AquaPilot Intelligent Water Distribution Management System &bull; Secure Role-Based Access</small>
+      </div>
+    </div>
+  </div>
+
+  <!-- CENTRAL COMMAND DASHBOARD (AUTHORITY OPERATOR) -->
+  <div class="app-container" id="centralCommandDashboard" style="display:none;">
+    <!-- Sidebar Navigation -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-icon">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"></path>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1>AquaPilot</h1>
+          <p class="tagline">Simulate. Compare. Decide.</p>
+        </div>
+      </div>
+
+      <nav class="nav-menu">
+        <button class="nav-item active" data-section="overview">
+          <span class="nav-icon">📊</span> Overview
+        </button>
+        <button class="nav-item" data-section="network">
+          <span class="nav-icon">🌐</span> Network
+        </button>
+        <button class="nav-item" data-section="monitoring">
+          <span class="nav-icon">📡</span> Monitoring
+        </button>
+        <button class="nav-item" data-section="burst">
+          <span class="nav-icon">⚠️</span> Burst Detection
+        </button>
+        <button class="nav-item" data-section="decision">
+          <span class="nav-icon">⚖️</span> Decision Arena
+        </button>
+        <button class="nav-item" data-section="incidents">
+          <span class="nav-icon">🚨</span> Incidents
+        </button>
+        <button class="nav-item" data-section="engineers">
+          <span class="nav-icon">👷</span> Engineers
+        </button>
+        <button class="nav-item" data-section="performance">
+          <span class="nav-icon">📈</span> Performance
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="conn-status" id="backendStatus">
+          <span class="status-indicator-dot online"></span>
+          <span class="status-text">Connecting to Backend...</span>
+        </div>
+        <div class="wntr-badge" id="wntrBadge">WNTR: Checking...</div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="main-content">
+      <!-- Top Bar -->
+      <header class="topbar">
+        <div class="active-network-pill" id="activeNetworkPill">
+          <span class="pill-label">Active Twin:</span>
+          <span class="pill-value" id="currentNetworkName">No Network Loaded</span>
+        </div>
+        <div class="topbar-actions">
+          <span class="badge badge-primary" style="background:#0284c7;color:#fff;" id="userRoleBadge">🏛️ Municipal Authority</span>
+          <span class="badge badge-neutral" id="simEngineBadge">Engine: EPANET / WNTR</span>
+          <button class="btn btn-sm btn-outline" id="refreshBtn" title="Refresh Data">🔄 Refresh</button>
+          <button class="btn btn-sm btn-outline" id="switchPortalBtn" title="Switch Portal">🚪 Switch Portal / Login</button>
+        </div>
+      </header>
+
+      <!-- Notification Toast Container -->
+      <div id="toastContainer" class="toast-container"></div>
+
+      <!-- Content Views -->
+      <div class="content-scroll">
+        
+        <!-- SECTION 1: OVERVIEW -->
+        <section id="section-overview" class="view-section active">
+          <div class="section-header">
+            <h2>System Overview</h2>
+            <p class="subtitle">Operational state of the hydraulic digital twin and incident response pipeline.</p>
+          </div>
+
+          <div class="metric-grid">
+            <div class="metric-card">
+              <span class="metric-title">Digital Twin Status</span>
+              <div class="metric-value" id="ovNetworkStatus">Offline</div>
+              <span class="metric-sub" id="ovNetworkDetails">No network model loaded</span>
+            </div>
+            <div class="metric-card">
+              <span class="metric-title">Sensor Monitoring</span>
+              <div class="metric-value" id="ovMonitoringStatus">Standby</div>
+              <span class="metric-sub" id="ovMonitoringCount">0 active sensors</span>
+            </div>
+            <div class="metric-card">
+              <span class="metric-title">Active Incidents</span>
+              <div class="metric-value text-amber" id="ovActiveIncidents">0</div>
+              <span class="metric-sub" id="ovCriticalIncidents">0 critical priority</span>
+            </div>
+            <div class="metric-card">
+              <span class="metric-title">Latest Burst Detection</span>
+              <div class="metric-value text-blue" id="ovLatestDetection">Nominal</div>
+              <span class="metric-sub" id="ovLatestDetectionTime">No anomalies reported</span>
+            </div>
+          </div>
+
+          <div class="panel-row">
+            <div class="panel half-panel">
+              <div class="panel-header">
+                <h3>End-to-End Pipeline Workflow</h3>
+              </div>
+              <div class="panel-body">
+                <ol class="workflow-steps">
+                  <li class="step-item done"><span class="step-num">1</span> Digital Twin: EPANET .inp model loaded & validated</li>
+                  <li class="step-item"><span class="step-num">2</span> Baseline Generation: Normal pressures & flows computed</li>
+                  <li class="step-item"><span class="step-num">3</span> Sensor Monitoring: Virtual replay or CSV observations</li>
+                  <li class="step-item"><span class="step-num">4</span> Burst Detection & Independent Localisation</li>
+                  <li class="step-item"><span class="step-num">5</span> Decision Arena: Compare Do Nothing vs Nearest vs AquaPilot</li>
+                  <li class="step-item"><span class="step-num">6</span> Critical Facility Protection & Incident Prioritisation</li>
+                  <li class="step-item"><span class="step-num">7</span> Authority Alert & Engineer Work Order Dispatch</li>
+                  <li class="step-item"><span class="step-num">8</span> Post-Repair Hydraulic Recovery Verification</li>
+                </ol>
+              </div>
+            </div>
+
+            <div class="panel half-panel">
+              <div class="panel-header">
+                <h3>Quick Actions</h3>
+              </div>
+              <div class="panel-body">
+                <div class="quick-action-list">
+                  <button class="btn btn-primary" onclick="app.switchSection('network')">📁 Upload Network File (.inp)</button>
+                  <button class="btn btn-secondary" onclick="app.switchSection('monitoring')">📡 Start Live Monitoring</button>
+                  <button class="btn btn-outline" onclick="app.switchSection('burst')">⚡ Run Burst Simulation</button>
+                  <button class="btn btn-outline" onclick="app.switchSection('performance')">📊 View Validation Metrics</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SECTION 2: NETWORK DIGITAL TWIN -->
+        <section id="section-network" class="view-section">
+          <div class="section-header">
+            <h2>Network Digital Twin</h2>
+            <p class="subtitle">Import EPANET network files, validate topological integrity, and generate hydraulic baselines.</p>
+          </div>
+
+          <div class="panel-row network-main-row">
+            <div class="panel network-sidebar-panel">
+              <div class="panel-header">
+                <h3>Network Upload & Control</h3>
+              </div>
+              <div class="panel-body">
+                <form id="networkUploadForm" class="form-group">
+                  <label for="networkFileInput" class="form-label">Upload EPANET (.inp) File</label>
+                  <input type="file" id="networkFileInput" class="form-control" accept=".inp">
+                  <button type="submit" class="btn btn-primary btn-block mt-2" id="uploadNetworkBtn">Load Network</button>
+                </form>
+
+                <div class="mt-2 text-center">
+                  <span class="text-muted small">Or click to load demo model:</span>
+                  <div class="mt-1">
+                    <button type="button" class="btn btn-sm btn-outline btn-block" id="loadDemoNetworkBtn">📁 Load sample_network.inp</button>
+                    <button type="button" class="btn btn-sm btn-outline btn-block mt-1" id="loadNet3ValvesBtn">🌐 Load Net3_valves.inp (EPANET Benchmark)</button>
+                  </div>
+                </div>
+
+                <div class="divider"></div>
+
+                <div class="network-actions">
+                  <button class="btn btn-outline btn-block" id="validateNetworkBtn">Validate Network</button>
+                  <button class="btn btn-secondary btn-block mt-2" id="generateBaselineBtn">Run Baseline Simulation</button>
+                </div>
+
+                <div class="status-box mt-3" id="networkStatusBox">
+                  <h4>Model Summary</h4>
+                  <div id="networkSummaryContent" class="text-muted">No network currently loaded.</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="panel network-map-panel">
+              <div class="panel-header map-panel-header">
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <h3>Digital Twin GIS Map</h3>
+                  <span class="badge badge-info" id="mapModeBadge">Schematic / Map</span>
+                  <span class="badge badge-success" id="mapWorkflowStateBadge">State: Normal Baseline</span>
+                </div>
+                <div class="map-toolbar" id="mapToolbar">
+                  <button type="button" class="btn btn-sm btn-outline map-filter-btn active" data-btype="All">All</button>
+                  <button type="button" class="btn btn-sm btn-outline map-filter-btn" data-btype="Hospital">🏥 Hospitals</button>
+                  <button type="button" class="btn btn-sm btn-outline map-filter-btn" data-btype="Fire Station">🚒 Fire</button>
+                  <button type="button" class="btn btn-sm btn-outline map-filter-btn" data-btype="Police Station">🚓 Police</button>
+                  <button type="button" class="btn btn-sm btn-outline map-filter-btn" data-btype="School">🏫 Schools</button>
+                  <button type="button" class="btn btn-sm btn-outline map-filter-btn" data-btype="Storage House">🏭 Storage</button>
+                  <button type="button" class="btn btn-sm btn-outline map-filter-btn" data-btype="Shop">🏪 Shops</button>
+                  <button type="button" class="btn btn-sm btn-outline map-filter-btn" data-btype="House">🏠 Houses</button>
+                  <div class="map-zoom-group">
+                    <button type="button" class="btn btn-sm btn-outline" id="mapZoomInBtn" title="Zoom In">+</button>
+                    <button type="button" class="btn btn-sm btn-outline" id="mapZoomOutBtn" title="Zoom Out">−</button>
+                    <button type="button" class="btn btn-sm btn-outline" id="mapFitBtn" title="Fit Entire Network">⤢ Fit</button>
+                    <button type="button" class="btn btn-sm btn-outline" id="mapResetZoomBtn" title="Reset Map">⟲ Reset</button>
+                  </div>
+                </div>
+                <div class="map-layer-bar" id="mapLayerBar">
+                  <label class="layer-toggle-chip active"><input type="checkbox" id="layerRoadsBuildings" checked> 🛣️ Roads &amp; Buildings</label>
+                  <label class="layer-toggle-chip active"><input type="checkbox" id="layerPipesJunctions" checked> 💧 Pipes &amp; Junctions</label>
+                  <label class="layer-toggle-chip active"><input type="checkbox" id="layerNodeIds" checked> 🔵 Node IDs</label>
+                  <label class="layer-toggle-chip active"><input type="checkbox" id="layerPipeIds" checked> 📏 Pipe IDs</label>
+                  <label class="layer-toggle-chip active"><input type="checkbox" id="layerValvesPumpsSensors" checked> ⚙️ Valves, Pumps &amp; Sensors</label>
+                  <label class="layer-toggle-chip active"><input type="checkbox" id="layerCriticalFacilities" checked> 🏥 Critical Facilities</label>
+                  <label class="layer-toggle-chip active"><input type="checkbox" id="layerAffectedAreas" checked> ⚠️ Affected Areas</label>
+                </div>
+              </div>
+              <div class="panel-body p-0" style="position:relative;">
+                <div id="networkMap" class="map-container">
+                  <div class="map-placeholder" id="mapPlaceholder">
+                    <p>Load an EPANET network file to render the interactive GIS water distribution twin.</p>
+                  </div>
+                </div>
+                <div id="mapNodeInspector" class="map-node-inspector" style="display:none;"></div>
+                <div class="map-legend-bar" id="mapLegendBar">
+                  <span class="legend-item"><span class="legend-swatch" style="background:#0284c7; height:5px;"></span> Trunk Main</span>
+                  <span class="legend-item"><span class="legend-swatch" style="background:#0ea5e9;"></span> Distribution Pipe</span>
+                  <span class="legend-item"><span class="legend-swatch" style="background:#dc2626;"></span> Burst Pipe</span>
+                  <span class="legend-item"><span class="legend-swatch" style="background:#ea580c;"></span> Candidate / Warning</span>
+                  <span class="legend-item"><span class="legend-swatch" style="background:#7c3aed;"></span> Isolated Section</span>
+                  <span class="legend-item"><span class="legend-swatch" style="background:#10b981;"></span> Protected / Restored</span>
+                  <span class="legend-item"><span class="legend-swatch" style="background:#0284c7; border-radius:50%; width:9px; height:9px;"></span> Junction</span>
+                  <span class="legend-item"><span class="legend-swatch" style="border-top:2px solid #0f766e;"></span> Confirmed Conn.</span>
+                  <span class="legend-item"><span class="legend-swatch legend-dashed"></span> Simulated / Estimated</span>
+                  <span class="legend-item">📡 Sensor</span>
+                  <span class="legend-item">🏥 Hospital/Clinic</span>
+                  <span class="legend-item">🚒 Fire</span>
+                  <span class="legend-item">🚓 Police</span>
+                  <span class="legend-item">🏫 School/Gov</span>
+                  <span class="legend-item">🏭 Storage</span>
+                  <span class="legend-item">🏪 Shop</span>
+                  <span class="legend-item">🏠 Houses/Apts</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Node-to-Building & House Connection Directory -->
+          <div class="panel mt-4" id="nodeAllocationPanel">
+            <div class="panel-header" style="flex-wrap:wrap; gap:10px;">
+              <div>
+                <h3>Node ↔ Building & House Connection Directory</h3>
+                <span class="text-muted small">Every junction node and its allotted Hospitals, Fire Stations, Police Stations, Storage Houses, Shops, and Houses for the active .inp file.</span>
+              </div>
+              <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <input type="text" id="nodeAllocSearchInput" class="form-control form-control-sm" placeholder="Search Node, House, Hospital..." style="width:220px;">
+                <select id="nodeAllocTypeFilter" class="form-control form-control-sm" style="width:185px;">
+                  <option value="All">All Types</option>
+                  <option value="Hospital">🏥 Hospitals</option>
+                  <option value="Clinic">🩺 Clinics</option>
+                  <option value="Fire Station">🚒 Fire Stations</option>
+                  <option value="Police Station">🚓 Police Stations</option>
+                  <option value="School">🏫 Schools &amp; Colleges</option>
+                  <option value="Government Building">🏛️ Gov Buildings</option>
+                  <option value="Storage House">🏭 Storage Houses</option>
+                  <option value="Shop">🏪 Shops</option>
+                  <option value="House">🏠 Houses &amp; Apts</option>
+                </select>
+              </div>
+            </div>
+            <div class="panel-body">
+              <div class="alloc-summary-strip" id="allocSummaryStrip">
+                <span class="badge badge-neutral">Load a network to view node-building allocations.</span>
+              </div>
+              <div class="table-container mt-2" style="max-height: 300px; overflow-y: auto;">
+                <table class="data-table" id="nodeAllocationsTable">
+                  <thead>
+                    <tr>
+                      <th>Node ID</th>
+                      <th>Nominal Head</th>
+                      <th>Critical & Civic Facilities</th>
+                      <th>Connected Residential Houses</th>
+                      <th>Connections</th>
+                      <th>Map Action</th>
+                    </tr>
+                  </thead>
+                  <tbody id="nodeAllocationsTableBody">
+                    <tr><td colspan="6" class="text-center text-muted">Upload or load an EPANET .inp network to allot buildings and display connections.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- Baseline Results & Diurnal Curves Panel -->
+          <div class="panel mt-4" id="baselinePanel">
+            <div class="panel-header">
+              <h3>Hydraulic Baseline & Nominal Diurnal Curves</h3>
+              <span class="badge badge-neutral" id="baselineStatusBadge">Baseline: Not Generated</span>
+            </div>
+            <div class="panel-body">
+              <div class="metric-grid mb-3" id="baselineMetricsRow" style="display:none;">
+                <div class="metric-card">
+                  <span class="metric-title">Nominal System Head</span>
+                  <div class="metric-value text-blue" id="baseAvgPressure">-- m</div>
+                  <span class="metric-sub">Average across all junctions</span>
+                </div>
+                <div class="metric-card">
+                  <span class="metric-title">24h Water Delivered</span>
+                  <div class="metric-value text-green" id="baseTotalDelivered">-- m³</div>
+                  <span class="metric-sub" id="basePeakDemand">Peak: -- L/s</span>
+                </div>
+                <div class="metric-card">
+                  <span class="metric-title">Simulation Duration</span>
+                  <div class="metric-value" id="baseDuration">24 hrs</div>
+                  <span class="metric-sub" id="baseTimestep">Timestep: 3600s</span>
+                </div>
+                <div class="metric-card">
+                  <span class="metric-title">Target Model Version</span>
+                  <div class="metric-value text-amber" id="baseModelVersion">v1</div>
+                  <span class="metric-sub" id="baseVersionMatch">Version Synchronized</span>
+                </div>
+              </div>
+
+              <div id="baselineChartContainer" style="display:none;">
+                <h4 class="mb-2">24-Hour Diurnal Baseline Curves (Extended-Period Simulation)</h4>
+                <div style="height: 220px; width: 100%;">
+                  <canvas id="baselineChart"></canvas>
+                </div>
+              </div>
+
+              <div id="baselineEmptyNotice" class="text-muted text-center py-3">
+                No hydraulic baseline has been generated for the active network. Click <strong>"Run Baseline Simulation"</strong> above to compute expected 24-hour nominal pressures and flows.
+              </div>
+            </div>
+          </div>
+
+          <!-- Critical Facilities Management Section inside Network -->
+          <div class="panel mt-4">
+            <div class="panel-header" style="flex-wrap:wrap; gap:8px;">
+              <h3>Critical Facilities Protection Configuration</h3>
+              <div style="display:flex; gap:8px; align-items:center;">
+                <label class="btn btn-sm btn-outline file-btn-label" title="Import confirmed facilities from CSV or GeoJSON">
+                  📥 Import CSV / GeoJSON <input type="file" id="importFacilitiesFileInput" accept=".csv,.geojson,.json" style="display:none;">
+                </label>
+                <button class="btn btn-sm btn-outline" id="addFacilityModalBtn">+ Add Critical Facility</button>
+              </div>
+            </div>
+            <div class="panel-body">
+              <p class="text-muted">Configured critical facilities (Hospitals, Emergency Clinics, Fire Stations) are protected with hard hydraulic constraints during valve strategy optimisation.</p>
+              <div class="table-container mt-2">
+                <table class="data-table" id="facilitiesTable">
+                  <thead>
+                    <tr>
+                      <th>Facility Name</th>
+                      <th>Type</th>
+                      <th>Connected Node</th>
+                      <th>Min Required Pressure (m)</th>
+                      <th>Priority</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody id="facilitiesTableBody">
+                    <tr><td colspan="6" class="text-center text-muted">No facilities configured. Click "+ Add Critical Facility".</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SECTION 3: SENSOR MONITORING -->
+        <section id="section-monitoring" class="view-section">
+          <div class="section-header">
+            <h2>Sensor Monitoring</h2>
+            <p class="subtitle">Real-time pressure & flow monitoring through virtual sensors, simulated streams, or CSV observations.</p>
+          </div>
+
+          <div class="action-bar">
+            <button class="btn btn-primary" id="startMonitoringBtn">▶ Start Live Stream</button>
+            <button class="btn btn-secondary" id="stopMonitoringBtn" disabled>⏹ Stop Stream</button>
+            <label class="btn btn-outline file-btn-label">
+              📄 Upload Sensor CSV <input type="file" id="sensorCsvInput" accept=".csv" style="display:none;">
+            </label>
+            <button class="btn btn-outline" id="loadDemoCsvBtn">📥 Load Demo CSV</button>
+            <span class="badge badge-info ml-2" id="noiseConfigBadge">Noise Model: Gaussian &sigma; = 0.20m</span>
+            <span class="badge badge-neutral ml-auto" id="monitoringSourceBadge">Source: Idle</span>
+          </div>
+
+          <div id="csvStatusBanner" class="alert-banner mt-2" style="display:none; background-color:#e0f2fe; border:1px solid #0284c7; color:#0369a1; padding:10px 16px; border-radius:4px;">
+            <span class="alert-icon">📊</span>
+            <div class="alert-content">
+              <strong id="csvStatusTitle">CSV Observations Loaded</strong>
+              <p id="csvStatusDesc" class="mb-0 text-muted" style="font-size:12.5px;"></p>
+            </div>
+          </div>
+
+          <div class="panel-row mt-3">
+            <div class="panel half-panel">
+              <div class="panel-header">
+                <h3>Pressure Readings (m Head)</h3>
+              </div>
+              <div class="panel-body">
+                <canvas id="pressureChart" height="200"></canvas>
+              </div>
+            </div>
+            <div class="panel half-panel">
+              <div class="panel-header">
+                <h3>Flow Rate Dynamics</h3>
+              </div>
+              <div class="panel-body">
+                <canvas id="flowChart" height="200"></canvas>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel mt-3">
+            <div class="panel-header">
+              <h3>Active Sensor Observation Table</h3>
+            </div>
+            <div class="panel-body">
+              <div class="table-container">
+                <table class="data-table" id="sensorDataTable">
+                  <thead>
+                    <tr>
+                      <th>Timestamp</th>
+                      <th>Sensor ID</th>
+                      <th>Node / Link</th>
+                      <th>Pressure (m)</th>
+                      <th>Source</th>
+                      <th>Quality</th>
+                    </tr>
+                  </thead>
+                  <tbody id="sensorDataTableBody">
+                    <tr><td colspan="6" class="text-center text-muted">No active readings. Start live monitoring or upload a CSV file.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SECTION 4: BURST DETECTION & LOCALISATION -->
+        <section id="section-burst" class="view-section">
+          <div class="section-header">
+            <h2>Burst Detection & Independent Localisation</h2>
+            <p class="subtitle">Inject simulated pipeline leaks, detect abnormal deviations, and independently rank candidate burst locations.</p>
+          </div>
+
+          <div class="panel-row">
+            <div class="panel third-panel">
+              <div class="panel-header">
+                <h3>Simulate Pipeline Burst</h3>
+              </div>
+              <div class="panel-body">
+                <form id="burstSimForm">
+                  <div class="form-group">
+                    <label for="burstPipeSelect" class="form-label">Target Pipeline</label>
+                    <select id="burstPipeSelect" class="form-control" required>
+                      <option value="">Select a pipe from network...</option>
+                    </select>
+                  </div>
+                  <div class="form-group mt-2">
+                    <label for="leakAreaInput" class="form-label">Leak Orifice Area (m²)</label>
+                    <input type="number" id="leakAreaInput" class="form-control" value="0.005" step="0.001" min="0.001" max="0.1">
+                  </div>
+                  <div class="form-group mt-2">
+                    <label for="dischargeCoeffInput" class="form-label">Discharge Coefficient (Cd)</label>
+                    <input type="number" id="dischargeCoeffInput" class="form-control" value="0.75" step="0.05" min="0.1" max="1.0">
+                  </div>
+                  <button type="submit" class="btn btn-danger btn-block mt-3" id="runBurstSimBtn">Inject Simulated Burst</button>
+                </form>
+
+                <div class="divider"></div>
+
+                <button class="btn btn-primary btn-block" id="runDetectionBtn">1. Detect Abnormalities</button>
+                <button class="btn btn-secondary btn-block mt-2" id="runLocalisationBtn">2. Run Localisation</button>
+              </div>
+            </div>
+
+            <div class="panel two-thirds-panel">
+              <div class="panel-header">
+                <h3>Localisation Results & Ranked Candidates</h3>
+              </div>
+              <div class="panel-body">
+                <div class="alert-banner mb-3" id="detectionAlertBanner" style="display:none;">
+                  <span class="alert-icon">⚠️</span>
+                  <div class="alert-content">
+                    <strong id="detectionAlertTitle">Abnormal Condition Detected</strong>
+                    <p id="detectionAlertDesc" class="mb-0">Pressure drops observed at multiple downstream sensors.</p>
+                  </div>
+                </div>
+
+                <h4>Ranked Candidate Burst Pipelines</h4>
+                <p class="text-muted small">Candidate pipes evaluated using scale-adjusted residual Root Mean Square Error: RMSE = &radic;(mean((&Delta;P<sub>observed</sub> &minus; &alpha;&middot;&Delta;P<sub>simulated</sub>)&sup2;)).</p>
+
+                <div class="table-container mt-2">
+                  <table class="data-table" id="candidatesTable">
+                    <thead>
+                      <tr>
+                        <th>Rank</th>
+                        <th>Candidate Pipe</th>
+                        <th>Residual RMSE (m)</th>
+                        <th>Relative Match</th>
+                        <th>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody id="candidatesTableBody">
+                      <tr><td colspan="5" class="text-center text-muted">No localisation results yet. Inject a burst and click "Run Localisation".</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                <div class="card card-muted mt-3" id="localisationExplanationCard" style="display:none;">
+                  <h5>Hydraulic Explanation</h5>
+                  <p id="localisationExplanationText" class="mb-0 text-muted"></p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Synchronized Live Burst & Localisation GIS Map -->
+          <div class="panel mt-4">
+            <div class="panel-header">
+              <h3>Live Burst &amp; Localisation Digital Twin View</h3>
+              <span class="badge badge-info" id="burstMapStatusBadge">Normal Baseline</span>
+            </div>
+            <div class="panel-body p-0" style="position:relative;">
+              <div id="burstLiveMap" class="map-container map-container-compact">
+                <div class="map-placeholder"><p>Load a network to view live burst and candidate pipe overlays.</p></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SECTION 5: DECISION ARENA -->
+        <section id="section-decision" class="view-section">
+          <div class="section-header">
+            <h2>Decision Arena</h2>
+            <p class="subtitle">Simulate, compare, and rank valve-isolation strategies with hospital & critical-facility protection constraints.</p>
+          </div>
+
+          <div class="action-bar mb-3">
+            <span class="mr-2">Candidate Pipe under Evaluation:</span>
+            <strong id="decisionTargetPipe" class="badge badge-info">None Selected</strong>
+            <button class="btn btn-primary ml-auto" id="runDecisionComparisonBtn">⚡ Compare 3 Strategies</button>
+          </div>
+
+          <div class="strategy-grid">
+            <!-- Strategy 1: Do Nothing -->
+            <div class="strategy-card" id="stratCardDoNothing">
+              <div class="strategy-header">
+                <span class="strategy-tag">Baseline Failure</span>
+                <h3>Strategy A: Do Nothing</h3>
+                <p class="strategy-desc">Simulate continuous uncontained burst without valve intervention.</p>
+              </div>
+              <div class="strategy-body">
+                <div class="stat-line">
+                  <span>Water Loss Rate:</span>
+                  <strong id="lossDoNothing" class="text-red">-- m³</strong>
+                </div>
+                <div class="stat-line">
+                  <span>Unserved Demand:</span>
+                  <strong id="unservedDoNothing">-- m³</strong>
+                </div>
+                <div class="stat-line">
+                  <span>Valves Closed:</span>
+                  <strong id="valvesDoNothing">0 (None)</strong>
+                </div>
+                <div class="stat-line">
+                  <span>Hospital Protection:</span>
+                  <span id="hospitalDoNothing" class="badge badge-neutral">--</span>
+                </div>
+                <div class="stat-line">
+                  <span>Feasibility:</span>
+                  <span id="feasibilityDoNothing" class="badge badge-neutral">--</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Strategy 2: Nearest Valve -->
+            <div class="strategy-card" id="stratCardNearest">
+              <div class="strategy-header">
+                <span class="strategy-tag">Heuristic Response</span>
+                <h3>Strategy B: Nearest Valve</h3>
+                <p class="strategy-desc">Close nearest adjacent boundary valve based on proximity.</p>
+              </div>
+              <div class="strategy-body">
+                <div class="stat-line">
+                  <span>Water Loss Rate:</span>
+                  <strong id="lossNearest">-- m³</strong>
+                </div>
+                <div class="stat-line">
+                  <span>Unserved Demand:</span>
+                  <strong id="unservedNearest">-- m³</strong>
+                </div>
+                <div class="stat-line">
+                  <span>Valves Closed:</span>
+                  <strong id="valvesNearest">--</strong>
+                </div>
+                <div class="stat-line">
+                  <span>Hospital Protection:</span>
+                  <span id="hospitalNearest" class="badge badge-neutral">--</span>
+                </div>
+                <div class="stat-line">
+                  <span>Feasibility:</span>
+                  <span id="feasibilityNearest" class="badge badge-neutral">--</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Strategy 3: AquaPilot Optimised -->
+            <div class="strategy-card recommended" id="stratCardOptimised">
+              <div class="strategy-header">
+                <span class="strategy-tag bg-green text-white">AquaPilot Engine</span>
+                <h3>Strategy C: Optimised Isolation</h3>
+                <p class="strategy-desc">Minimises water loss while strictly maintaining critical facility pressure.</p>
+              </div>
+              <div class="strategy-body">
+                <div class="stat-line">
+                  <span>Water Loss Rate:</span>
+                  <strong id="lossOptimised" class="text-green">-- m³</strong>
+                </div>
+                <div class="stat-line">
+                  <span>Unserved Demand:</span>
+                  <strong id="unservedOptimised">-- m³</strong>
+                </div>
+                <div class="stat-line">
+                  <span>Valves Closed:</span>
+                  <strong id="valvesOptimised">--</strong>
+                </div>
+                <div class="stat-line">
+                  <span>Hospital Protection:</span>
+                  <span id="hospitalOptimised" class="badge badge-neutral">--</span>
+                </div>
+                <div class="stat-line">
+                  <span>Feasibility:</span>
+                  <span id="feasibilityOptimised" class="badge badge-neutral">--</span>
+                </div>
+              </div>
+              <div class="strategy-footer mt-3">
+                <button class="btn btn-success btn-block" id="approveOptimisedBtn" disabled>Approve Response & Escalate Incident</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Interactive Strategy Isolation Map in Decision Arena -->
+          <div class="panel mt-4" id="decisionStrategyMapPanel">
+            <div class="panel-header" style="flex-wrap:wrap; gap:10px;">
+              <div>
+                <h3>Strategy Isolation &amp; Facility Protection Map</h3>
+                <span class="text-muted small">Select a strategy to inspect valve closures, isolated network sections, affected zones, and facility protection status.</span>
+              </div>
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button type="button" class="btn btn-sm btn-outline decision-map-strat-btn" data-strat-idx="0">Strategy A: Do Nothing</button>
+                <button type="button" class="btn btn-sm btn-outline decision-map-strat-btn" data-strat-idx="1">Strategy B: Nearest Valve</button>
+                <button type="button" class="btn btn-sm btn-outline decision-map-strat-btn active" data-strat-idx="2">Strategy C: Optimised</button>
+              </div>
+            </div>
+            <div class="panel-body p-0" style="position:relative;">
+              <div id="decisionStrategyMap" class="map-container map-container-compact">
+                <div class="map-placeholder"><p>Click "⚡ Compare 3 Strategies" above to visualise valve closures and affected service areas.</p></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Per-Node & Connected Buildings Comparison in Decision Arena -->
+          <div class="panel mt-4" id="decisionNodeComparisonPanel">
+            <div class="panel-header" style="flex-wrap:wrap; gap:10px;">
+              <div>
+                <h3>All Nodes & Connected Buildings — Strategy Impact Comparison</h3>
+                <span class="text-muted small">Compare hydraulic pressure across every node and its allotted Hospitals, Fire Stations, Police Stations, Storage Houses, Shops, and Houses.</span>
+              </div>
+              <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <input type="text" id="decisionNodeSearchInput" class="form-control form-control-sm" placeholder="Filter node or building..." style="width:200px;">
+                <select id="decisionNodeFilterSelect" class="form-control form-control-sm" style="width:185px;">
+                  <option value="all">All Nodes & Buildings</option>
+                  <option value="critical">Critical Facilities Only</option>
+                  <option value="civic">All Civic (Hosp/Fire/Pol/Store/Shop)</option>
+                  <option value="houses">Residential Houses</option>
+                  <option value="violated">Impacted / Low Pressure (&lt;20m)</option>
+                </select>
+              </div>
+            </div>
+            <div class="panel-body">
+              <div class="alloc-summary-strip mb-2" id="decisionNodeSummaryStrip">
+                <span class="badge badge-neutral">Click "⚡ Compare 3 Strategies" above to evaluate every node and connected building.</span>
+              </div>
+              <div class="table-container" style="max-height: 380px; overflow-y: auto;">
+                <table class="data-table" id="decisionNodeComparisonTable">
+                  <thead>
+                    <tr>
+                      <th>Node ID</th>
+                      <th>Allotted Buildings & Houses</th>
+                      <th>Min Req.</th>
+                      <th>Nominal (m)</th>
+                      <th>Strategy A: Do Nothing</th>
+                      <th>Strategy B: Nearest Valve</th>
+                      <th>Strategy C: Optimised</th>
+                    </tr>
+                  </thead>
+                  <tbody id="decisionNodeComparisonBody">
+                    <tr><td colspan="7" class="text-center text-muted">Run strategy comparison to compare all network nodes and buildings.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SECTION 6: INCIDENTS -->
+        <section id="section-incidents" class="view-section">
+          <div class="section-header">
+            <h2>Active Incidents & Authority Notification</h2>
+            <p class="subtitle">Multi-incident prioritisation engine factoring burst severity, critical infrastructure impact, and urgency.</p>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h3>Incident Response Log</h3>
+              <button class="btn btn-sm btn-outline" id="refreshIncidentsBtn">🔄 Refresh Incidents</button>
+            </div>
+            <div class="panel-body">
+              <div class="table-container">
+                <table class="data-table" id="incidentsTable">
+                  <thead>
+                    <tr>
+                      <th>Incident ID</th>
+                      <th>Suspected Pipe</th>
+                      <th>Priority</th>
+                      <th>Score</th>
+                      <th>Severity</th>
+                      <th>Status</th>
+                      <th>Detection Time</th>
+                      <th>Authority Action</th>
+                    </tr>
+                  </thead>
+                  <tbody id="incidentsTableBody">
+                    <tr><td colspan="8" class="text-center text-muted">No active incidents recorded.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SECTION 7: ENGINEERS & FIELD REPAIRS -->
+        <section id="section-engineers" class="view-section">
+          <div class="section-header">
+            <h2>Field Engineers & Repair Management</h2>
+            <p class="subtitle">Dispatch work orders, track repair progress, and upload photographic evidence.</p>
+          </div>
+
+          <div class="panel-row">
+            <div class="panel third-panel">
+              <div class="panel-header" style="display:flex; justify-content:space-between; align-items:center;">
+                <h3>Field Engineers</h3>
+                <button class="btn btn-sm btn-primary" id="openAddEngineerModalBtn" style="font-size:12px; padding:4px 10px;">
+                  + Register Engineer ID
+                </button>
+              </div>
+              <div class="panel-body">
+                <ul class="engineer-list" id="engineerList">
+                  <li class="text-muted">Loading field engineers...</li>
+                </ul>
+              </div>
+            </div>
+
+            <div class="panel two-thirds-panel">
+              <div class="panel-header" style="display:flex; justify-content:space-between; align-items:center;">
+                <h3>Work Orders & Field Operations</h3>
+                <span style="font-size:11.5px; color:#059669; display:flex; align-items:center; gap:6px; font-weight:600;">
+                  <span class="live-sync-pulse"></span> Live Runtime Sync
+                </span>
+              </div>
+              <div class="panel-body">
+                <div class="table-container">
+                  <table class="data-table" id="workOrdersTable">
+                    <thead>
+                      <tr>
+                        <th>Order ID</th>
+                        <th>Incident</th>
+                        <th>Assigned Engineer</th>
+                        <th>Target Pipe</th>
+                        <th>Live Operational Status</th>
+                        <th>Engineer's Repair Update / Notes</th>
+                        <th>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody id="workOrdersTableBody">
+                      <tr><td colspan="7" class="text-center text-muted">No active work orders.</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                <!-- Post-Repair Verification Box -->
+                <div class="card mt-4" id="postRepairCard">
+                  <h4>Post-Repair Recovery Verification</h4>
+                  <p class="text-muted small">Verify hydraulic pressure recovery and demand restoration before incident closure.</p>
+                  <div class="action-bar">
+                    <button class="btn btn-primary" id="runVerificationBtn">Run Recovery Simulation</button>
+                    <span id="verificationStatusBadge" class="badge badge-neutral ml-2">Status: Awaiting Trigger</span>
+                  </div>
+                  <div id="verificationDetails" class="mt-2 text-muted small"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SECTION 8: PERFORMANCE & VALIDATION -->
+        <section id="section-performance" class="view-section">
+          <div class="section-header">
+            <h2>Performance & Model Validation</h2>
+            <p class="subtitle">Objective validation metrics calculated strictly from simulated scenarios. No invented figures.</p>
+          </div>
+
+          <div class="action-bar mb-3">
+            <button class="btn btn-primary" id="runPerformanceTestsBtn">Run Automated Test Scenarios</button>
+            <span class="text-muted small ml-3" id="perfLastRunText">No test results available.</span>
+          </div>
+
+          <div class="metric-grid">
+            <div class="metric-card">
+              <span class="metric-title">Top-1 Localisation Hit Rate</span>
+              <div class="metric-value text-blue" id="perfTop1">--%</div>
+              <span class="metric-sub">Ranked 1st in candidate list</span>
+            </div>
+            <div class="metric-card">
+              <span class="metric-title">Top-3 Localisation Hit Rate</span>
+              <div class="metric-value text-green" id="perfTop3">--%</div>
+              <span class="metric-sub">Contained in top 3 candidates</span>
+            </div>
+            <div class="metric-card">
+              <span class="metric-title">False-Alarm Rate</span>
+              <div class="metric-value text-amber" id="perfFalseAlarm">--%</div>
+              <span class="metric-sub">Normal scenarios incorrectly flagged</span>
+            </div>
+            <div class="metric-card">
+              <span class="metric-title">Feasible Recommendation Rate</span>
+              <div class="metric-value" id="perfFeasible">--%</div>
+              <span class="metric-sub">Valid valve isolation strategies</span>
+            </div>
+          </div>
+
+          <div class="metric-grid mt-3">
+            <div class="metric-card">
+              <span class="metric-title">Simulation Success Rate</span>
+              <div class="metric-value text-green" id="perfSimSuccess">--%</div>
+              <span class="metric-sub">EPANET / WNTR convergence</span>
+            </div>
+            <div class="metric-card">
+              <span class="metric-title">Average Detection Delay</span>
+              <div class="metric-value" id="perfDelay">-- hrs</div>
+              <span class="metric-sub">From abnormality onset</span>
+            </div>
+            <div class="metric-card">
+              <span class="metric-title">Avg Computation Time</span>
+              <div class="metric-value" id="perfCompTime">-- s</div>
+              <span class="metric-sub">Detection & localisation pass</span>
+            </div>
+            <div class="metric-card">
+              <span class="metric-title">Facility Constraint Violations</span>
+              <div class="metric-value text-green" id="perfViolations">--</div>
+              <span class="metric-sub">Strict zero violation target</span>
+            </div>
+          </div>
+        </section>
+
+      </div>
+    </main>
+  </div>
+
+  <!-- FIELD ENGINEER RESPONSE DASHBOARD (DEDICATED PORTAL) -->
+  <div class="engineer-portal-layout" id="engineerDashboardPortal" style="display:none;">
+    <!-- Engineer Topbar -->
+    <header class="engineer-topbar">
+      <div class="engineer-brand">
+        <div class="login-logo-icon" style="background: rgba(255,255,255,0.2); width:36px; height:36px;">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"></path>
+          </svg>
+        </div>
+        <div>
+          <h2 style="font-size:16px; margin:0; font-weight:700; color:#fff;">AquaPilot &bull; Field Response Hub</h2>
+          <small style="opacity:0.8; font-size:11px;">Real-Time Pipeline Emergency Dispatch & Resolution</small>
+        </div>
+      </div>
+
+      <div class="engineer-topbar-center">
+        <div style="background: rgba(0,0,0,0.25); padding: 6px 14px; border-radius: 20px; display:flex; align-items:center; gap:8px;">
+          <span style="font-size:16px;">👷</span>
+          <div>
+            <strong id="engProfileName" style="font-size:13px; display:block; line-height:1.2;">Sarah Connor</strong>
+            <small id="engProfileSpecialty" style="font-size:11px; opacity:0.85;">Valves & Hydraulics Specialist</small>
+          </div>
+          <span class="badge" id="engStatusBadge" style="background:#10b981; color:#fff; font-size:11px; margin-left:6px;">Available</span>
+        </div>
+      </div>
+
+      <div class="engineer-topbar-actions">
+        <button class="btn btn-sm btn-outline" id="engRefreshBtn" title="Refresh Work Orders">🔄 Sync</button>
+        <button class="btn btn-sm btn-outline" id="engSwitchPortalBtn" title="Switch Portal">🏛️ Central Command</button>
+        <button class="btn btn-sm btn-outline" id="engLogoutBtn" title="Sign Out">🚪 Sign Out</button>
+      </div>
+    </header>
+
+    <!-- Engineer Main Content -->
+    <main class="engineer-main-content">
+      <!-- Welcome Header -->
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:20px; flex-wrap:wrap; gap:12px;">
+        <div>
+          <h1 style="font-size:22px; font-weight:700; color:var(--text-main); margin:0 0 4px 0;">
+            Assigned Incidents & Work Orders
+          </h1>
+          <p style="margin:0; font-size:13px; color:var(--text-muted);">
+            Emergency incidents dispatched to you from Municipal Central Command. Update your status in real time to keep headquarters notified.
+          </p>
+        </div>
+        <div style="display:flex; gap:8px;">
+          <button class="btn btn-sm btn-outline eng-filter-btn active" data-filter="all">All (<span id="engFilterAllCount">0</span>)</button>
+          <button class="btn btn-sm btn-outline eng-filter-btn" data-filter="pending">Pending Acceptance (<span id="engFilterPendingCount">0</span>)</button>
+          <button class="btn btn-sm btn-outline eng-filter-btn" data-filter="active">Active Operations (<span id="engFilterActiveCount">0</span>)</button>
+          <button class="btn btn-sm btn-outline eng-filter-btn" data-filter="completed">Completed (<span id="engFilterCompletedCount">0</span>)</button>
+        </div>
+      </div>
+
+      <!-- Quick KPI Counters -->
+      <div class="metric-grid" style="margin-bottom:24px;">
+        <div class="metric-card">
+          <span class="metric-title">Total Assigned</span>
+          <div class="metric-value text-blue" id="engKpiTotal">0</div>
+          <span class="metric-sub">Assigned to your engineer profile</span>
+        </div>
+        <div class="metric-card">
+          <span class="metric-title">Pending Acceptance</span>
+          <div class="metric-value text-orange" id="engKpiPending">0</div>
+          <span class="metric-sub">Requires acknowledgement</span>
+        </div>
+        <div class="metric-card">
+          <span class="metric-title">In Progress / On Site</span>
+          <div class="metric-value text-blue" id="engKpiInProgress">0</div>
+          <span class="metric-sub">Active field resolution</span>
+        </div>
+        <div class="metric-card">
+          <span class="metric-title">Completed / Repaired</span>
+          <div class="metric-value text-green" id="engKpiCompleted">0</div>
+          <span class="metric-sub">Successfully resolved incidents</span>
+        </div>
+      </div>
+
+      <!-- Work Orders Feed -->
+      <div id="engineerWorkOrdersContainer" class="engineer-orders-list">
+        <!-- Rendered dynamically by app.js -->
+        <div class="empty-state" style="padding:48px; text-align:center; background:#fff; border-radius:8px; border:1px solid #e2e8f0;">
+          <div style="font-size:36px; margin-bottom:12px;">📋</div>
+          <h3 style="font-size:16px; margin:0 0 6px 0; color:var(--text-main);">No Work Orders Found</h3>
+          <p style="font-size:13px; color:var(--text-muted); margin:0;">
+            You currently have no emergency work orders assigned. When Central Command dispatches an incident to you, it will appear here immediately.
+          </p>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- ADD CRITICAL FACILITY / BUILDING MODAL -->
+  <div id="addFacilityModal" class="modal-backdrop" style="display:none;">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>🏥 Add Critical Facility / Building Connection</h3>
+        <button class="btn-close" id="closeAddFacilityModalBtn" type="button">&times;</button>
+      </div>
+      <form id="addFacilityForm">
+        <div class="modal-body">
+          <div class="form-group mb-2">
+            <label for="newFacName">Facility / Building Name *</label>
+            <input type="text" id="newFacName" class="form-control" placeholder="e.g. East District Hospital" required />
+          </div>
+          <div class="form-group mb-2">
+            <label for="newFacType">Facility Type *</label>
+            <select id="newFacType" class="form-control" required>
+              <option value="Hospital">🏥 Hospital</option>
+              <option value="Clinic">🩺 Clinic</option>
+              <option value="Fire Station">🚒 Fire Station</option>
+              <option value="Police Station">🚓 Police Station</option>
+              <option value="School">🏫 School / College</option>
+              <option value="Government Building">🏛️ Government Building</option>
+              <option value="Storage House">🏭 Storage House</option>
+              <option value="Shop">🏪 Shop / Commercial</option>
+            </select>
+          </div>
+          <div class="form-group mb-2">
+            <label for="newFacJunction">Connected Junction Node *</label>
+            <select id="newFacJunction" class="form-control" required></select>
+          </div>
+          <div class="form-group mb-2">
+            <label for="newFacPressure">Min Required Pressure (m) *</label>
+            <input type="number" id="newFacPressure" class="form-control" value="20" min="5" max="100" step="0.5" required />
+          </div>
+          <div class="form-group mb-2">
+            <label for="newFacPriority">Priority *</label>
+            <select id="newFacPriority" class="form-control" required>
+              <option value="Critical">Critical</option>
+              <option value="High">High</option>
+              <option value="Medium">Medium</option>
+            </select>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline" id="cancelAddFacilityBtn">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save & Connect to Node</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- REGISTER NEW ENGINEER ID MODAL -->
+  <div id="addEngineerModal" class="modal-backdrop" style="display:none;">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>👷 Register New Field Engineer ID</h3>
+        <button class="btn-close" id="closeAddEngineerModalBtn" type="button">&times;</button>
+      </div>
+      <form id="addEngineerForm">
+        <div class="modal-body">
+          <p class="text-muted small" style="margin-top:0; margin-bottom:14px;">
+            Create an official Field Response Engineer identity. Once registered, this engineer can log into the Field Response Hub and receive emergency pipe repair dispatches.
+          </p>
+          <div class="form-group mb-2">
+            <label for="newEngName">Full Name *</label>
+            <input type="text" id="newEngName" class="form-control" placeholder="e.g. Marcus Vance" required />
+          </div>
+          <div class="form-group mb-2">
+            <label for="newEngSpecialty">Engineering Specialty *</label>
+            <select id="newEngSpecialty" class="form-control" required>
+              <option value="Valves & Hydraulics">Valves & Hydraulics Specialist</option>
+              <option value="Pipe Replacement & Welding">Pipe Replacement & Welding</option>
+              <option value="Leak Sealing & Sleeve Repair">Leak Sealing & Sleeve Repair</option>
+              <option value="Pressure & Flow Control">Pressure & Flow Control</option>
+              <option value="Emergency Trench Excavation">Emergency Trench Excavation</option>
+            </select>
+          </div>
+          <div class="form-group mb-2">
+            <label for="newEngEmail">Official Email</label>
+            <input type="email" id="newEngEmail" class="form-control" placeholder="e.g. m.vance@water.gov" />
+          </div>
+          <div class="form-group mb-2">
+            <label for="newEngPhone">Contact Phone / Radio</label>
+            <input type="text" id="newEngPhone" class="form-control" placeholder="e.g. +1-555-0199" />
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline" id="cancelAddEngineerBtn">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="saveNewEngineerBtn" style="background:#059669; border-color:#059669;">
+            ✅ Register & Create ID
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Custom App JS -->
+  <script src="app.js?v=20261201_gis5"></script>
+</body>
+</html>
