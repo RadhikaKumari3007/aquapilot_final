@@ -24,6 +24,12 @@ class AquaPilotApp {
       engineers: [],
       workOrders: [],
       facilities: [],
+      authToken: sessionStorage.getItem("aquapilot_token") || null,
+      complaints: [],
+      complaintSummary: {},
+      complaintClusters: [],
+      selectedComplaintId: null,
+      selectedComplaintDetail: null,
       currentUser: null,
       currentPortal: null,
       engineerWorkOrders: [],
@@ -83,6 +89,7 @@ class AquaPilotApp {
     this.bindBurstEvents();
     this.bindDecisionEvents();
     this.bindIncidentEvents();
+    this.bindComplaintEvents();
     this.bindEngineerEvents();
     this.bindPerformanceEvents();
     this.initCharts();
@@ -184,6 +191,7 @@ class AquaPilotApp {
       this.fetchReadings();
       this.loadFacilities();
       this.loadIncidents();
+      this.loadComplaints();
       this.loadEngineers();
       this.loadWorkOrders();
     } else if (portalType === "engineer") {
@@ -204,9 +212,19 @@ class AquaPilotApp {
     }
   }
 
+  authHeaders(extra = {}) {
+    const hdrs = { ...extra };
+    if (this.state.authToken) {
+      hdrs["Authorization"] = `Bearer ${this.state.authToken}`;
+    }
+    return hdrs;
+  }
+
   logout() {
     sessionStorage.removeItem("aquapilot_user");
     sessionStorage.removeItem("aquapilot_portal");
+    sessionStorage.removeItem("aquapilot_token");
+    this.state.authToken = null;
     this.state.currentUser = null;
     this.state.currentPortal = null;
     this.showLoginPortal();
@@ -233,6 +251,10 @@ class AquaPilotApp {
 
       const data = await res.json();
       if (data.success) {
+        if (data.access_token) {
+          this.state.authToken = data.access_token;
+          sessionStorage.setItem("aquapilot_token", data.access_token);
+        }
         this.setSession(data.user, data.portal_type, true);
         this.showToast(data.message, "success");
       } else {
@@ -376,6 +398,12 @@ class AquaPilotApp {
     } else if (sectionId === "decision" && this.state.networkElements) {
       const strat = (this.state.decisionStrategies || [])[this.state.activeDecisionStratIdx] || null;
       setTimeout(() => this.renderNetworkSchematic(this.state.networkElements, "decisionStrategyMap", strat, true), 30);
+    } else if (sectionId === "complaints") {
+      this.loadComplaints().then(() => {
+        if (this.state.networkElements) {
+          setTimeout(() => this.renderNetworkSchematic(this.state.networkElements, "complaintsGisMap", null, true), 40);
+        }
+      });
     }
   }
 
@@ -943,6 +971,9 @@ class AquaPilotApp {
         if (document.getElementById("decisionStrategyMap")) {
           const strat = (this.state.decisionStrategies || [])[this.state.activeDecisionStratIdx] || null;
           this.renderNetworkSchematic(elements, "decisionStrategyMap", strat);
+        }
+        if (document.getElementById("complaintsGisMap")) {
+          this.renderNetworkSchematic(elements, "complaintsGisMap");
         }
         this.renderNodeAllocationsDirectory(elements);
         // Fetch real-world OSM roads, building footprints & mapped facilities asynchronously
@@ -2387,6 +2418,78 @@ class AquaPilotApp {
       });
     }
 
+    // 6. Citizen Complaints & Spatial Clusters Overlay (real submitted lat/lon)
+    const isComplaintsMap = targetContainerId === "complaintsGisMap";
+    if ((isMainMap || isComplaintsMap) && Array.isArray(this.state.complaints) && this.state.complaints.length) {
+      if (isComplaintsMap && Array.isArray(this.state.complaintClusters)) {
+        this.state.complaintClusters.forEach((cl) => {
+          if (!cl.common_incident_alert || cl.center_lat === undefined || cl.center_lon === undefined) return;
+          L.circle(L.latLng(Number(cl.center_lat), Number(cl.center_lon)), {
+            renderer: canvasRenderer,
+            radius: 320,
+            color: "#d97706",
+            weight: 2,
+            dashArray: "6,4",
+            fillColor: "#fbbf24",
+            fillOpacity: 0.12,
+          }).bindTooltip(`⚠️ Cluster ${this.escapeHtml(cl.cluster_code)}: ${cl.complaint_count} reports (~${cl.affected_households_total} households)`).addTo(overlayGroup);
+        });
+      }
+
+      this.state.complaints.forEach((cmp) => {
+        if (cmp.latitude === undefined || cmp.longitude === undefined) return;
+        const cLL = L.latLng(Number(cmp.latitude), Number(cmp.longitude));
+        const isSelCmp = Number(this.state.selectedComplaintId) === Number(cmp.id);
+        const prioColor = cmp.priority === "High" ? "#dc2626" : (cmp.priority === "Medium" ? "#d97706" : "#0284c7");
+        const isClosed = cmp.status === "Closed" || cmp.status === "Resolved";
+
+        L.marker(cLL, {
+          icon: L.divIcon({
+            className: "",
+            html: `<div style="background:${isClosed ? "#10b981" : prioColor};color:#fff;border:${isSelCmp ? "3px solid #fde047" : "2px solid #fff"};border-radius:999px;padding:2px 7px;font-size:10.5px;font-weight:800;box-shadow:0 2px 6px rgba(0,0,0,0.35);white-space:nowrap;">${isClosed ? "✓" : "📢"} ${this.escapeHtml(cmp.complaint_code.slice(-6))}</div>`,
+            iconSize: [74, 22],
+            iconAnchor: [37, 11],
+          }),
+        })
+          .bindTooltip(`📢 ${cmp.complaint_code} (${cmp.priority}) · ${cmp.category_label || cmp.category} · Status: ${cmp.status}`)
+          .on("click", () => {
+            if (isComplaintsMap) {
+              this.selectComplaint(cmp.id);
+            } else {
+              this.switchSection("complaints");
+              setTimeout(() => this.selectComplaint(cmp.id), 120);
+            }
+          })
+          .addTo(overlayGroup);
+      });
+
+      // Highlight nearby candidate junctions & corridor for the active investigated complaint
+      const selDetail = this.state.selectedComplaintDetail;
+      if (isComplaintsMap && selDetail && Number(selDetail.id) === Number(this.state.selectedComplaintId)) {
+        const sLL = L.latLng(Number(selDetail.latitude), Number(selDetail.longitude));
+        L.circle(sLL, {
+          renderer: canvasRenderer,
+          radius: 450,
+          color: "#0284c7",
+          weight: 1.5,
+          dashArray: "4,4",
+          fillOpacity: 0.04,
+        }).addTo(overlayGroup);
+        const inv = selDetail.investigation || {};
+        (inv.candidate_junctions || []).slice(0, 3).forEach((cj) => {
+          const jLL = nodeLatLngMap[cj.node_id];
+          if (jLL) {
+            L.polyline([sLL, jLL], {
+              renderer: canvasRenderer,
+              color: "#f59e0b",
+              weight: 2,
+              dashArray: "5,5",
+            }).bindTooltip(`Candidate Junction ${cj.node_id} (${cj.distance_m}m)`).addTo(overlayGroup);
+          }
+        });
+      }
+    }
+
     const allLatLngs = Object.values(nodeLatLngMap);
     if (allLatLngs.length) {
       const bounds = L.latLngBounds(allLatLngs);
@@ -3548,6 +3651,424 @@ class AquaPilotApp {
   }
 
   // ==========================================
+  // Citizen Complaints & Hydraulic Investigation Module
+  // ==========================================
+  bindComplaintEvents() {
+    const refBtn = document.getElementById("refreshComplaintsBtn");
+    if (refBtn) refBtn.addEventListener("click", () => this.loadComplaints());
+
+    ["cmpFilterCategory", "cmpFilterStatus", "cmpFilterPriority", "cmpFilterDateFrom", "cmpFilterDateTo"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener("change", () => this.loadComplaints());
+    });
+    const searchEl = document.getElementById("cmpFilterSearch");
+    if (searchEl) searchEl.addEventListener("input", () => this.loadComplaints());
+
+    const invBtn = document.getElementById("runComplaintInvestigationBtn");
+    if (invBtn) invBtn.addEventListener("click", () => this.runComplaintHydraulicInvestigation());
+
+    const stBtn = document.getElementById("cmpSaveStatusBtn");
+    if (stBtn) stBtn.addEventListener("click", () => this.updateComplaintStatus());
+
+    const notesBtn = document.getElementById("cmpSaveNotesBtn");
+    if (notesBtn) notesBtn.addEventListener("click", () => this.saveComplaintNotes());
+
+    const incBtn = document.getElementById("cmpCreateIncidentBtn");
+    if (incBtn) incBtn.addEventListener("click", () => this.createIncidentFromComplaint());
+
+    const assignBtn = document.getElementById("cmpAssignEngineerBtn");
+    if (assignBtn) assignBtn.addEventListener("click", () => this.assignEngineerFromComplaint());
+
+    const closeBtn = document.getElementById("cmpCloseComplaintBtn");
+    if (closeBtn) closeBtn.addEventListener("click", () => this.closeComplaintFromDashboard());
+  }
+
+  async loadComplaints(silent = false) {
+    if (!this.state.authToken || this.state.currentPortal !== "authority") return;
+    try {
+      const params = new URLSearchParams();
+      const cat = document.getElementById("cmpFilterCategory")?.value;
+      const st = document.getElementById("cmpFilterStatus")?.value;
+      const prio = document.getElementById("cmpFilterPriority")?.value;
+      const dFrom = document.getElementById("cmpFilterDateFrom")?.value;
+      const dTo = document.getElementById("cmpFilterDateTo")?.value;
+      const q = document.getElementById("cmpFilterSearch")?.value?.trim();
+
+      if (cat && cat !== "All") params.set("category", cat);
+      if (st && st !== "All") params.set("status", st);
+      if (prio && prio !== "All") params.set("priority", prio);
+      if (dFrom) params.set("date_from", dFrom);
+      if (dTo) params.set("date_to", dTo);
+      if (q) params.set("search", q);
+
+      const res = await fetch(`${this.apiBase}/api/admin/complaints?${params.toString()}`, {
+        headers: this.authHeaders(),
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      this.state.complaintSummary = data.summary || {};
+      this.state.complaints = data.complaints || [];
+      this.state.complaintClusters = data.clusters || [];
+
+      const s = this.state.complaintSummary;
+      const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v ?? 0; };
+      setTxt("cmpKpiTotal", s.total);
+      setTxt("cmpKpiNew", s.new);
+      setTxt("cmpKpiHigh", s.high_priority);
+      setTxt("cmpKpiInvestigating", s.under_investigation);
+      setTxt("cmpKpiAssigned", s.assigned);
+      setTxt("cmpKpiResolved", s.resolved);
+
+      const navBadge = document.getElementById("navComplaintsBadge");
+      const openCnt = Math.max(0, (s.total || 0) - (s.resolved || 0));
+      if (navBadge) {
+        navBadge.textContent = openCnt;
+        navBadge.style.display = openCnt > 0 ? "inline-block" : "none";
+      }
+
+      const alertBar = document.getElementById("complaintsClusterAlertsBar");
+      const activeAlerts = (this.state.complaintClusters || []).filter((cl) => cl.common_incident_alert && cl.status === "Active");
+      if (alertBar) {
+        if (activeAlerts.length) {
+          alertBar.style.display = "block";
+          alertBar.innerHTML = activeAlerts.map((cl) => `
+            <div class="alert-banner mb-2" style="background:#fffbeb; border:1px solid #f59e0b; color:#92400e; padding:10px 14px; border-radius:6px;">
+              <span class="alert-icon">⚠️</span>
+              <div class="alert-content">
+                <strong>Cluster ${this.escapeHtml(cl.cluster_code)} (${this.escapeHtml(cl.priority)} Priority)</strong>
+                <p class="mb-0 small">${this.escapeHtml(cl.alert_message || "")}${cl.linked_incident_id ? ` · Linked Incident ID: #${cl.linked_incident_id}` : ""}</p>
+              </div>
+            </div>
+          `).join("");
+        } else {
+          alertBar.style.display = "none";
+        }
+      }
+
+      this.renderComplaintsTable(this.state.complaints);
+
+      if (this.state.networkElements) {
+        if (document.getElementById("networkMap")) {
+          this.renderNetworkSchematic(this.state.networkElements, "networkMap");
+        }
+        if (document.getElementById("section-complaints")?.classList.contains("active") && document.getElementById("complaintsGisMap")) {
+          this.renderNetworkSchematic(this.state.networkElements, "complaintsGisMap");
+        }
+      }
+    } catch (e) {
+      if (!silent) console.warn("Failed to load citizen complaints:", e);
+    }
+  }
+
+  renderComplaintsTable(complaints) {
+    const tbody = document.getElementById("complaintsTableBody");
+    const countEl = document.getElementById("cmpListCountLabel");
+    if (countEl) countEl.textContent = `${complaints.length} matching complaint(s)`;
+    if (!tbody) return;
+    if (!complaints.length) {
+      tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted">No citizen complaints match your current filter.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = complaints.map((c) => {
+      const pCls = c.priority === "High" ? "badge-critical" : (c.priority === "Medium" ? "badge-warning" : "badge-info");
+      const selStyle = Number(this.state.selectedComplaintId) === Number(c.id) ? "background:#eff6ff;" : "";
+      return `
+        <tr style="${selStyle}">
+          <td>
+            <strong>${this.escapeHtml(c.complaint_code)}</strong>
+            ${c.cluster ? `<div class="small text-amber">Clustered (${c.cluster.complaint_count})</div>` : ""}
+          </td>
+          <td>
+            <strong>${this.escapeHtml(c.category_label || c.category)}</strong>
+            <div class="small text-muted">${this.escapeHtml(c.address_text || `${c.latitude.toFixed(4)}, ${c.longitude.toFixed(4)}`)}</div>
+          </td>
+          <td><span class="badge ${pCls}">${this.escapeHtml(c.priority)} (${c.priority_score})</span></td>
+          <td><span class="badge badge-neutral">${this.escapeHtml(c.status)}</span></td>
+          <td>${c.affected_households_est || 1} (${this.escapeHtml(c.household_scope)})</td>
+          <td><button class="btn btn-sm btn-primary" onclick="app.selectComplaint(${c.id})">Inspect</button></td>
+        </tr>
+      `;
+    }).join("");
+  }
+
+  async selectComplaint(complaintId) {
+    this.state.selectedComplaintId = complaintId;
+    try {
+      const res = await fetch(`${this.apiBase}/api/admin/complaints/${complaintId}`, {
+        headers: this.authHeaders(),
+      });
+      if (!res.ok) {
+        this.showToast("Failed to load complaint details.", "error");
+        return;
+      }
+      const detail = await res.json();
+      this.state.selectedComplaintDetail = detail;
+      this.renderComplaintDetail(detail);
+      this.renderComplaintsTable(this.state.complaints);
+      if (this.state.networkElements && document.getElementById("complaintsGisMap")) {
+        this.renderNetworkSchematic(this.state.networkElements, "complaintsGisMap");
+        const map = this.state.leafletMaps["complaintsGisMap"];
+        if (map && detail.latitude !== undefined && detail.longitude !== undefined) {
+          map.setView([Number(detail.latitude), Number(detail.longitude)], Math.max(map.getZoom(), 16));
+        }
+      }
+    } catch (e) {
+      this.showToast("Error loading complaint detail.", "error");
+    }
+  }
+
+  renderComplaintDetail(d) {
+    const panel = document.getElementById("complaintDetailPanel");
+    if (!panel) return;
+    panel.style.display = "block";
+
+    document.getElementById("cmpDetailTitle").textContent = `${d.complaint_code} — ${d.category_label || d.category}`;
+    document.getElementById("cmpDetailSubtitle").textContent =
+      `${d.incident_code ? `Linked Incident: ${d.incident_code} · ` : ""}${d.work_order_code ? `Work Order: ${d.work_order_code} (${d.work_order_status})` : "No Work Order Dispatched"}`;
+    document.getElementById("cmpDetailStatusBadge").textContent = d.status;
+
+    const prioBadge = document.getElementById("cmpDetailPriorityBadge");
+    prioBadge.textContent = `${d.priority} Priority (${d.priority_score})`;
+    prioBadge.className = `badge ${d.priority === "High" ? "badge-critical" : (d.priority === "Medium" ? "badge-warning" : "badge-info")}`;
+
+    document.getElementById("cmpDetailCategory").textContent = d.category_label || d.category;
+    document.getElementById("cmpDetailDesc").textContent = d.description;
+    document.getElementById("cmpDetailLocation").textContent = `${d.address_text || "Map Pin"} (${Number(d.latitude).toFixed(5)}, ${Number(d.longitude).toFixed(5)})`;
+    document.getElementById("cmpDetailTimes").textContent = `Reported: ${d.created_at ? new Date(d.created_at).toLocaleString() : "--"} | Started: ${d.started_at || "Not specified"}`;
+    document.getElementById("cmpDetailHouseholds").textContent = `${d.affected_households_est || 1} (${d.household_scope})`;
+    document.getElementById("cmpDetailContact").textContent = `${d.contact_name} · ${d.contact_phone || "No phone"} · ${d.contact_email || "No email"}`;
+
+    const photoWrap = document.getElementById("cmpDetailPhotoContainer");
+    const photoImg = document.getElementById("cmpDetailPhotoImg");
+    if (d.has_photo && d.photo_url && this.state.authToken) {
+      photoImg.src = `${this.apiBase}${d.photo_url}?token=${encodeURIComponent(this.state.authToken)}`;
+      photoWrap.style.display = "block";
+    } else {
+      photoWrap.style.display = "none";
+    }
+
+    const nearby = d.nearby_complaints || [];
+    document.getElementById("cmpDetailNearbyList").innerHTML = nearby.length
+      ? nearby.map((n) => `<div>• <strong>${this.escapeHtml(n.complaint_code)}</strong> (${n.distance_m}m) — ${this.escapeHtml(n.category_label)} [${this.escapeHtml(n.status)}] <button class="btn btn-sm btn-outline" style="padding:1px 6px;font-size:10px;" onclick="app.selectComplaint(${n.id})">Open</button></div>`).join("")
+      : "No other complaints within 750 m.";
+
+    const inv = d.investigation || {};
+    const limBanner = document.getElementById("cmpDetailLimitationBanner");
+    if (inv.limitation_notice) {
+      limBanner.style.display = "flex";
+      limBanner.innerHTML = `<span>ℹ️ <strong>Hydraulic Data Limitation:</strong> ${this.escapeHtml(inv.limitation_notice)}</span><span>All candidate components remain Suspected until verified.</span>`;
+    } else {
+      limBanner.style.display = "none";
+    }
+
+    document.getElementById("cmpInvestigationDiagnosticBox").textContent =
+      inv.diagnostic_summary || "Click Run Hydraulic Investigation to evaluate topology, sensors, and baseline pressures.";
+
+    const pipesBody = document.getElementById("cmpCandidatePipesBody");
+    const cPipes = inv.candidate_pipes || [];
+    pipesBody.innerHTML = cPipes.length
+      ? cPipes.map((p) => `
+        <tr>
+          <td><strong>${this.escapeHtml(p.pipe_id)}</strong><div class="small text-muted">${this.escapeHtml(p.start_node)} → ${this.escapeHtml(p.end_node)}</div></td>
+          <td>${p.distance_m} m</td>
+          <td>${p.in_hydraulic_corridor ? '<span class="badge badge-info">Corridor</span>' : '<span class="badge badge-neutral">Nearby</span>'}</td>
+          <td>${p.diameter_mm || "--"}mm · ${p.current_flow_lps ?? p.baseline_flow_lps ?? 0} L/s</td>
+          <td style="white-space:nowrap;">
+            <button class="btn btn-sm btn-outline" style="padding:2px 6px;font-size:11px;" onclick="app.inspectPipeInBurst('${this.escapeHtml(p.pipe_id)}')" title="Open in Burst Detection">Burst</button>
+            <button class="btn btn-sm btn-outline" style="padding:2px 6px;font-size:11px;" onclick="app.evaluatePipeInDecision('${this.escapeHtml(p.pipe_id)}')" title="Evaluate in Decision Arena">Arena</button>
+          </td>
+        </tr>
+      `).join("")
+      : '<tr><td colspan="5" class="text-center text-muted">Load an active .inp model to identify candidate pipes.</td></tr>';
+
+    const jStr = (inv.candidate_junctions || []).slice(0, 4).map((j) => `${j.node_id} (${j.distance_m}m, Base ${j.baseline_pressure_m ?? "--"}m)`).join(", ") || "None";
+    const vStr = (inv.relevant_valves || []).slice(0, 4).map((v) => `${v.valve_id} (${v.start_node}->${v.end_node}, ${v.status})`).join(", ") || "No explicit [VALVES] nearby";
+    const fStr = (inv.nearby_facilities || []).slice(0, 4).map((f) => `${f.name} [${f.connected_junction}]`).join(", ") || "None within 750m";
+    document.getElementById("cmpCandidateNodesValves").innerHTML =
+      `<div><strong>Junctions:</strong> ${this.escapeHtml(jStr)}</div>` +
+      `<div><strong>Valves:</strong> ${this.escapeHtml(vStr)}</div>` +
+      `<div><strong>Critical Facilities:</strong> ${this.escapeHtml(fStr)}</div>`;
+
+    const svb = inv.sensor_vs_baseline || [];
+    document.getElementById("cmpSensorBaselineBox").innerHTML = svb.length
+      ? svb.map((s) => `<div>• <strong>${this.escapeHtml(s.node_id)}</strong>: Observed ${s.observed_value}${s.unit} vs Baseline ${s.baseline_pressure_m}m (Δ ${s.deviation_m}m) [${this.escapeHtml(s.source)}]</div>`).join("")
+      : "No live/CSV sensor readings at candidate nodes (relying on EPANET baseline model only).";
+
+    document.getElementById("cmpUpdateStatusSelect").value = d.status || "New";
+    document.getElementById("cmpOperatorNotesInput").value = d.operator_notes || "";
+    document.getElementById("cmpResolutionSummaryInput").value = d.resolution_summary || "";
+
+    const pipeSel = document.getElementById("cmpCandidatePipeSelect");
+    if (pipeSel) {
+      pipeSel.innerHTML = cPipes.length
+        ? cPipes.map((p) => `<option value="${this.escapeHtml(p.pipe_id)}">Candidate Pipe ${this.escapeHtml(p.pipe_id)} (${p.distance_m}m)</option>`).join("")
+        : '<option value="UNASSIGNED">No Pipe Selected</option>';
+    }
+
+    const engSel = document.getElementById("cmpAssignEngineerSelect");
+    if (engSel && this.state.engineers.length) {
+      engSel.innerHTML = this.state.engineers.map((e) => `<option value="${e.id}">${this.escapeHtml(e.name)} (${this.escapeHtml(e.specialty)})</option>`).join("");
+      if (d.assigned_engineer_id) engSel.value = d.assigned_engineer_id;
+    }
+
+    document.getElementById("cmpDetailTimelineBox").innerHTML =
+      `<strong>Audit Timeline &amp; Notifications:</strong>` +
+      (d.timeline || []).map((t) => `<div>[${t.created_at ? new Date(t.created_at).toLocaleString() : ""}] <strong>${this.escapeHtml(t.actor || "System")}</strong> (${this.escapeHtml(t.new_status || t.event_type)}): ${this.escapeHtml(t.note || "")}</div>`).join("");
+  }
+
+  async runComplaintHydraulicInvestigation() {
+    if (!this.state.selectedComplaintId) return;
+    try {
+      const res = await fetch(`${this.apiBase}/api/admin/complaints/${this.state.selectedComplaintId}/investigate`, {
+        method: "POST",
+        headers: this.authHeaders(),
+      });
+      if (!res.ok) throw new Error("Hydraulic investigation failed");
+      const updated = await res.json();
+      this.state.selectedComplaintDetail = updated;
+      this.renderComplaintDetail(updated);
+      await this.loadComplaints(true);
+      this.showToast(`Hydraulic investigation completed for ${updated.complaint_code}.`, "success");
+    } catch (e) {
+      this.showToast(e.message, "error");
+    }
+  }
+
+  async updateComplaintStatus() {
+    if (!this.state.selectedComplaintId) return;
+    const status = document.getElementById("cmpUpdateStatusSelect").value;
+    const findings = document.getElementById("cmpOperatorNotesInput").value.trim();
+    try {
+      const res = await fetch(`${this.apiBase}/api/admin/complaints/${this.state.selectedComplaintId}/status`, {
+        method: "PATCH",
+        headers: this.authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ status, operator_findings: findings || null }),
+      });
+      if (!res.ok) throw new Error("Failed to update status");
+      const updated = await res.json();
+      this.state.selectedComplaintDetail = updated;
+      this.renderComplaintDetail(updated);
+      await this.loadComplaints(true);
+      this.showToast(`Complaint status updated to ${status}.`, "success");
+    } catch (e) {
+      this.showToast(e.message, "error");
+    }
+  }
+
+  async saveComplaintNotes() {
+    if (!this.state.selectedComplaintId) return;
+    const note = document.getElementById("cmpOperatorNotesInput").value.trim();
+    if (!note) return;
+    try {
+      const res = await fetch(`${this.apiBase}/api/admin/complaints/${this.state.selectedComplaintId}/notes`, {
+        method: "POST",
+        headers: this.authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ note, operator_findings: note }),
+      });
+      if (!res.ok) throw new Error("Failed to save notes");
+      const updated = await res.json();
+      this.state.selectedComplaintDetail = updated;
+      this.renderComplaintDetail(updated);
+      this.showToast("Operator findings saved.", "success");
+    } catch (e) {
+      this.showToast(e.message, "error");
+    }
+  }
+
+  async createIncidentFromComplaint() {
+    if (!this.state.selectedComplaintId) return;
+    const pipe = document.getElementById("cmpCandidatePipeSelect")?.value || null;
+    try {
+      const res = await fetch(`${this.apiBase}/api/admin/complaints/${this.state.selectedComplaintId}/create-incident`, {
+        method: "POST",
+        headers: this.authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ suspected_pipe: pipe }),
+      });
+      if (!res.ok) throw new Error("Incident creation failed");
+      const data = await res.json();
+      this.state.selectedComplaintDetail = data.complaint;
+      this.renderComplaintDetail(data.complaint);
+      await this.loadComplaints(true);
+      await this.loadIncidents(true);
+      this.showToast(data.created ? `Created Incident ${data.incident_code}!` : `Linked to existing cluster Incident ${data.incident_code}.`, "success");
+    } catch (e) {
+      this.showToast(e.message, "error");
+    }
+  }
+
+  async assignEngineerFromComplaint() {
+    if (!this.state.selectedComplaintId) return;
+    const engineerId = Number(document.getElementById("cmpAssignEngineerSelect")?.value || 1);
+    const pipe = document.getElementById("cmpCandidatePipeSelect")?.value || null;
+    const instructions = document.getElementById("cmpWorkOrderInstructions")?.value?.trim() || null;
+    try {
+      const res = await fetch(`${this.apiBase}/api/admin/complaints/${this.state.selectedComplaintId}/assign`, {
+        method: "POST",
+        headers: this.authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          engineer_id: engineerId,
+          suspected_pipe: pipe,
+          investigation_instructions: instructions,
+        }),
+      });
+      if (!res.ok) throw new Error("Failed to assign engineer");
+      const data = await res.json();
+      this.state.selectedComplaintDetail = data.complaint;
+      this.renderComplaintDetail(data.complaint);
+      await this.loadComplaints(true);
+      await this.loadWorkOrders(true);
+      await this.loadIncidents(true);
+      this.showToast(`Work Order ${data.work_order.order_code} assigned to ${data.work_order.engineer_name}.`, "success");
+    } catch (e) {
+      this.showToast(e.message, "error");
+    }
+  }
+
+  async closeComplaintFromDashboard() {
+    if (!this.state.selectedComplaintId) return;
+    const summary = document.getElementById("cmpResolutionSummaryInput").value.trim() || "Verified resolved and supply restored.";
+    const findings = document.getElementById("cmpOperatorNotesInput").value.trim() || null;
+    const verifyRecovery = Boolean(document.getElementById("cmpVerifyRecoveryChk")?.checked);
+    try {
+      const res = await fetch(`${this.apiBase}/api/admin/complaints/${this.state.selectedComplaintId}/close`, {
+        method: "POST",
+        headers: this.authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          resolution_summary: summary,
+          operator_findings: findings,
+          verify_recovery: verifyRecovery,
+        }),
+      });
+      if (!res.ok) throw new Error("Failed to close complaint");
+      const data = await res.json();
+      this.state.selectedComplaintDetail = data.complaint;
+      this.renderComplaintDetail(data.complaint);
+      await this.loadComplaints(true);
+      this.showToast(`Complaint ${data.complaint.complaint_code} closed after verification.`, "success");
+    } catch (e) {
+      this.showToast(e.message, "error");
+    }
+  }
+
+  inspectPipeInBurst(pipeId) {
+    const sel = document.getElementById("burstPipeSelect");
+    if (sel) sel.value = pipeId;
+    this.switchSection("burst");
+    this.showToast(`Selected candidate Pipe ${pipeId} in Burst Detection (click 'Inject Simulated Burst' only if confirmed for simulation).`, "info");
+  }
+
+  evaluatePipeInDecision(pipeId) {
+    const decSel = document.getElementById("decisionPipeSelect");
+    if (decSel) decSel.value = pipeId;
+    this.state.activeScenarioPipe = pipeId;
+    const targetBadge = document.getElementById("decisionTargetPipe");
+    if (targetBadge) targetBadge.textContent = `Pipe ${pipeId}`;
+    this.switchSection("decision");
+    this.showToast(`Loaded candidate Pipe ${pipeId} into Decision Arena for isolation analysis.`, "info");
+  }
+
+  // ==========================================
   // Engineers & Work Orders
   // ==========================================
   bindEngineerEvents() {
@@ -3741,6 +4262,7 @@ class AquaPilotApp {
         if (this.state.currentPortal === "authority") {
           await this.loadWorkOrders(true);
           await this.loadIncidents(true);
+          await this.loadComplaints(true);
           await this.loadEngineers(true);
         } else if (this.state.currentPortal === "engineer") {
           await this.loadEngineerPortalData(true);
@@ -3935,20 +4457,23 @@ class AquaPilotApp {
         `;
       } else if (wo.status === "Accepted" || wo.status === "En Route") {
         actionButtons = `
-          <button class="btn btn-primary" style="background:#0284c7; border-color:#0284c7;" onclick="app.advanceEngineerOrderWithDefault(${wo.id}, 'On Site', 'Arrived on site at Pipe ${wo.suspected_pipe}. Commencing physical acoustic & visual inspection.')">
-            📍 Mark Reached Location (On Site)
+          <button class="btn btn-primary" style="background:#0284c7; border-color:#0284c7;" onclick="app.advanceEngineerOrderWithDefault(${wo.id}, 'Work in Progress', 'Arrived on site at Pipe ${wo.suspected_pipe}. Commencing physical acoustic & visual inspection.')">
+            📍 Mark Reached Location (Work in Progress)
           </button>
         `;
-      } else if (wo.status === "On Site") {
+      } else if (wo.status === "On Site" || wo.status === "Work in Progress" || wo.status === "Repair In Progress" || wo.status === "In Progress") {
         actionButtons = `
-          <button class="btn btn-primary" style="background:#ea580c; border-color:#ea580c;" onclick="app.advanceEngineerOrderWithDefault(${wo.id}, 'Repair In Progress', 'Isolation valve closed. Pipe exposed; mechanical clamp & sleeve repair underway.')">
-            🔧 Start Pipe Repair Operations
+          <button class="btn btn-primary" style="background:#059669; border-color:#059669;" onclick="app.submitEngineerOutcome(${wo.id}, '${wo.suspected_pipe}', 'Awaiting Verification')">
+            📋 Submit Inspection &amp; Mark Awaiting Verification
+          </button>
+          <button class="btn btn-outline" style="margin-left:6px;" onclick="app.submitEngineerOutcome(${wo.id}, '${wo.suspected_pipe}', 'Resolved')">
+            🎉 Mark Resolved
           </button>
         `;
-      } else if (wo.status === "Repair In Progress" || wo.status === "In Progress") {
+      } else if (wo.status === "Awaiting Verification" || wo.status === "Completed") {
         actionButtons = `
-          <button class="btn btn-primary" style="background:#059669; border-color:#059669;" onclick="app.promptCompleteEngineerOrder(${wo.id}, '${wo.suspected_pipe}')">
-            🎉 Mark Problem Solved & Repaired
+          <button class="btn btn-primary" style="background:#059669; border-color:#059669;" onclick="app.submitEngineerOutcome(${wo.id}, '${wo.suspected_pipe}', 'Resolved')">
+            ✅ Confirm Resolved
           </button>
         `;
       } else {
@@ -3964,8 +4489,9 @@ class AquaPilotApp {
           <div class="engineer-order-header">
             <div>
               <span class="order-code-badge">${wo.order_code}</span>
-              <span class="badge ${wo.priority === 'Critical' ? 'badge-critical' : 'badge-warning'}" style="margin-left:8px;">${wo.priority} Priority</span>
+              <span class="badge ${wo.priority === 'Critical' || wo.priority === 'High' ? 'badge-critical' : 'badge-warning'}" style="margin-left:8px;">${wo.priority} Priority</span>
               <span class="badge badge-neutral" style="margin-left:6px;">Linked Incident: INC-${wo.incident_id}</span>
+              ${wo.complaint_code ? `<span class="badge badge-info" style="margin-left:6px;">Complaint: ${this.escapeHtml(wo.complaint_code)}</span>` : ""}
             </div>
             <div>
               <span class="badge ${this.getWorkOrderStatusBadgeClass(wo.status)}" style="font-size:12px; padding:6px 12px;">
@@ -3981,26 +4507,38 @@ class AquaPilotApp {
 
           <div class="order-intel-grid">
             <div>
-              <span class="text-muted" style="display:block; margin-bottom:2px;">Target Pipeline</span>
-              <strong>Pipe ${wo.suspected_pipe}</strong>
+              <span class="text-muted" style="display:block; margin-bottom:2px;">Target / Suspected Pipeline</span>
+              <strong>Pipe ${this.escapeHtml(wo.suspected_pipe)}</strong>
+              ${wo.location_desc ? `<small class="text-muted" style="display:block;">📍 ${this.escapeHtml(wo.location_desc)}</small>` : ""}
             </div>
             <div>
               <span class="text-muted" style="display:block; margin-bottom:2px;">Assigned Field Engineer</span>
-              <strong>${wo.engineer_name || (this.state.currentUser ? this.state.currentUser.name : 'Engineer')}</strong>
+              <strong>${this.escapeHtml(wo.engineer_name || (this.state.currentUser ? this.state.currentUser.name : 'Engineer'))}</strong>
             </div>
             <div>
-              <span class="text-muted" style="display:block; margin-bottom:2px;">Dispatched Timestamp</span>
-              <span>${wo.created_at ? new Date(wo.created_at).toLocaleTimeString() : 'Recent'}</span>
+              <span class="text-muted" style="display:block; margin-bottom:2px;">Dispatched / Evidence</span>
+              <span>${wo.created_at ? new Date(wo.created_at).toLocaleTimeString() : 'Recent'} (${wo.evidence_count || 0} photo(s))</span>
             </div>
             <div>
               <span class="text-muted" style="display:block; margin-bottom:2px;">Resolution Status</span>
-              <strong style="color: ${wo.status === 'Completed' ? '#059669' : '#0284c7'}">${wo.status}</strong>
+              <strong style="color: ${wo.status === 'Completed' || wo.status === 'Resolved' ? '#059669' : '#0284c7'}">${this.escapeHtml(wo.status)}</strong>
             </div>
           </div>
 
-          <div style="background:#f1f5f9; padding:10px 14px; border-radius:6px; margin-bottom:14px; font-size:12.5px; color:#334155;">
-            <strong>Latest Repair Update / Status Notes:</strong>
-            <p style="margin:4px 0 0 0; font-weight:500;">${wo.notes || 'Emergency burst investigation and valve isolation requested by Central Operations.'}</p>
+          <div style="background:#f1f5f9; padding:10px 14px; border-radius:6px; margin-bottom:10px; font-size:12.5px; color:#334155;">
+            ${wo.investigation_instructions ? `<div><strong>Investigation Instructions:</strong> ${this.escapeHtml(wo.investigation_instructions)}</div>` : ""}
+            ${wo.suspected_components && (wo.suspected_components.top_pipes || []).length ? `<div style="margin-top:4px;"><strong>Suspected Components:</strong> Pipes ${this.escapeHtml((wo.suspected_components.top_pipes || []).join(", "))} · Junctions ${this.escapeHtml((wo.suspected_components.top_junctions || []).join(", "))} · Valves ${this.escapeHtml((wo.suspected_components.top_valves || []).join(", ") || "None")}</div>` : ""}
+            <div style="margin-top:4px;"><strong>Latest Update:</strong> ${this.escapeHtml(wo.notes || 'Emergency burst investigation requested by Central Operations.')}</div>
+            ${wo.inspection_outcome ? `<div style="margin-top:4px;"><strong>Inspection Outcome:</strong> ${this.escapeHtml(wo.inspection_outcome)}</div>` : ""}
+            ${wo.repair_action ? `<div style="margin-top:4px;"><strong>Repair Action:</strong> ${this.escapeHtml(wo.repair_action)}</div>` : ""}
+          </div>
+
+          <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
+            <input type="text" id="engOutcomeInput_${wo.id}" class="form-control form-control-sm" style="flex:1; min-width:180px;" placeholder="Inspection outcome..." value="${this.escapeHtml(wo.inspection_outcome || '')}">
+            <input type="text" id="engRepairInput_${wo.id}" class="form-control form-control-sm" style="flex:1; min-width:180px;" placeholder="Repair action taken..." value="${this.escapeHtml(wo.repair_action || '')}">
+            <label class="btn btn-sm btn-outline file-btn-label" style="margin:0;">
+              📷 Upload Photo <input type="file" accept=".jpg,.jpeg,.png,.webp" style="display:none;" onchange="app.uploadWorkOrderEvidence(${wo.id}, this)">
+            </label>
           </div>
 
           <div class="order-actions-bar">
@@ -4018,16 +4556,49 @@ class AquaPilotApp {
     }).join("");
   }
 
+  async uploadWorkOrderEvidence(woId, inputEl) {
+    const file = inputEl.files && inputEl.files[0];
+    if (!file) return;
+    const fd = new FormData();
+    fd.append("photo_type", "repair");
+    fd.append("caption", "Field engineer inspection/repair photo");
+    fd.append("file", file);
+    try {
+      const res = await fetch(`${this.apiBase}/api/work-orders/${woId}/evidence`, {
+        method: "POST",
+        body: fd,
+      });
+      if (!res.ok) {
+        const e = await res.json().catch(() => ({}));
+        throw new Error(e.detail || "Photo upload failed");
+      }
+      this.showToast("Repair evidence photo uploaded!", "success");
+      await this.loadEngineerPortalData();
+    } catch (err) {
+      this.showToast(err.message, "error");
+    }
+  }
+
+  async submitEngineerOutcome(woId, pipeId, nextStatus) {
+    const outcome = document.getElementById(`engOutcomeInput_${woId}`)?.value?.trim() || "";
+    const action = document.getElementById(`engRepairInput_${woId}`)?.value?.trim() || "";
+    const timeStr = new Date().toLocaleTimeString();
+    const notes = `[${timeStr}] ${outcome || 'Inspection completed'} | ${action || `Work order ${nextStatus} for Pipe ${pipeId}`}`;
+    await this.advanceEngineerOrder(woId, nextStatus, notes, outcome || null, action || null);
+  }
+
   async advanceEngineerOrderWithDefault(woId, nextStatus, defaultNote) {
     const timeStr = new Date().toLocaleTimeString();
     const finalNote = `[${timeStr}] ${defaultNote}`;
     await this.advanceEngineerOrder(woId, nextStatus, finalNote);
   }
 
-  async advanceEngineerOrder(woId, nextStatus, notes = null) {
+  async advanceEngineerOrder(woId, nextStatus, notes = null, inspectionOutcome = null, repairAction = null) {
     try {
       const body = { status: nextStatus };
       if (notes) body.notes = notes;
+      if (inspectionOutcome) body.inspection_outcome = inspectionOutcome;
+      if (repairAction) body.repair_action = repairAction;
 
       const res = await fetch(`${this.apiBase}/api/work-orders/${woId}`, {
         method: "PATCH",

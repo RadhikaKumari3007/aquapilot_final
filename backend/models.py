@@ -213,18 +213,111 @@ class WorkOrder(Base):
     id = Column(Integer, primary_key=True, index=True)
     order_code = Column(String(50), unique=True, index=True, nullable=False)
     incident_id = Column(Integer, ForeignKey("incidents.id"), nullable=False)
+    complaint_id = Column(Integer, ForeignKey("citizen_complaints.id"), nullable=True)
     engineer_id = Column(Integer, ForeignKey("engineers.id"), nullable=True)
     suspected_pipe = Column(String(50), nullable=False)
     actual_damaged_pipe = Column(String(50), nullable=True)
+    location_desc = Column(String(255), nullable=True)
+    suspected_components_json = Column(Text, nullable=True)
+    investigation_instructions = Column(Text, nullable=True)
+    inspection_outcome = Column(Text, nullable=True)
+    repair_action = Column(Text, nullable=True)
     priority = Column(String(30), default="High")
-    status = Column(String(50), default="Assigned")  # Assigned, Accepted, En Route, On Site, Inspection, Repair In Progress, Completed, Awaiting Verification, Verified and Closed
+    status = Column(String(50), default="Assigned")
     notes = Column(Text, nullable=True)
+    assigned_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     completed_at = Column(DateTime, nullable=True)
 
     incident = relationship("Incident", back_populates="work_orders")
+    complaint = relationship("CitizenComplaint", foreign_keys=[complaint_id])
     engineer = relationship("Engineer", back_populates="work_orders")
     evidence = relationship("RepairEvidence", back_populates="work_order", cascade="all, delete-orphan")
+
+
+class CitizenComplaint(Base):
+    __tablename__ = "citizen_complaints"
+
+    id = Column(Integer, primary_key=True, index=True)
+    complaint_code = Column(String(40), unique=True, index=True, nullable=False)
+    verification_code_hash = Column(String(128), nullable=False)
+    category = Column(String(60), nullable=False, index=True)
+    description = Column(Text, nullable=False)
+    address_text = Column(String(300), nullable=True)
+    latitude = Column(Float, nullable=False)
+    longitude = Column(Float, nullable=False)
+    started_at = Column(String(80), nullable=True)
+    household_scope = Column(String(30), default="single")
+    affected_households_est = Column(Integer, default=1)
+    contact_name = Column(String(120), nullable=False)
+    contact_phone = Column(String(40), nullable=True)
+    contact_email = Column(String(140), nullable=True)
+    network_id = Column(Integer, ForeignKey("networks.id"), nullable=True)
+    status = Column(String(40), default="New", index=True)
+    priority = Column(String(20), default="Normal", index=True)
+    priority_score = Column(Float, default=35.0)
+    cluster_id = Column(Integer, ForeignKey("complaint_clusters.id"), nullable=True)
+    incident_id = Column(Integer, ForeignKey("incidents.id"), nullable=True)
+    work_order_id = Column(Integer, nullable=True)
+    assigned_engineer_id = Column(Integer, ForeignKey("engineers.id"), nullable=True)
+    photo_path = Column(String(500), nullable=True)
+    candidate_components_json = Column(Text, nullable=True)
+    investigation_json = Column(Text, nullable=True)
+    operator_notes = Column(Text, nullable=True)
+    resolution_summary = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), index=True)
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    resolved_at = Column(DateTime, nullable=True)
+    closed_at = Column(DateTime, nullable=True)
+
+
+class ComplaintCluster(Base):
+    __tablename__ = "complaint_clusters"
+
+    id = Column(Integer, primary_key=True, index=True)
+    cluster_code = Column(String(40), unique=True, index=True, nullable=False)
+    network_id = Column(Integer, ForeignKey("networks.id"), nullable=True)
+    category = Column(String(60), nullable=False)
+    center_lat = Column(Float, nullable=False)
+    center_lon = Column(Float, nullable=False)
+    complaint_count = Column(Integer, default=1)
+    affected_households_total = Column(Integer, default=1)
+    hydraulic_zone_nodes_json = Column(Text, nullable=True)
+    common_incident_alert = Column(Boolean, default=False)
+    alert_message = Column(Text, nullable=True)
+    priority = Column(String(20), default="Normal")
+    linked_incident_id = Column(Integer, ForeignKey("incidents.id"), nullable=True)
+    status = Column(String(30), default="Active")
+    first_report_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    last_report_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class ComplaintTimeline(Base):
+    __tablename__ = "complaint_timeline"
+
+    id = Column(Integer, primary_key=True, index=True)
+    complaint_id = Column(Integer, ForeignKey("citizen_complaints.id"), nullable=False, index=True)
+    event_type = Column(String(50), nullable=False)
+    old_status = Column(String(40), nullable=True)
+    new_status = Column(String(40), nullable=True)
+    actor = Column(String(100), default="System")
+    note = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class NotificationLog(Base):
+    __tablename__ = "notifications_log"
+
+    id = Column(Integer, primary_key=True, index=True)
+    complaint_id = Column(Integer, ForeignKey("citizen_complaints.id"), nullable=False, index=True)
+    recipient = Column(String(160), nullable=False)
+    channel = Column(String(30), nullable=False)
+    event_name = Column(String(50), nullable=False)
+    payload_json = Column(Text, nullable=True)
+    delivery_status = Column(String(30), default="not_configured")
+    provider_message = Column(String(300), nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 
 class RepairEvidence(Base):

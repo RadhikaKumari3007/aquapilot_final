@@ -891,6 +891,240 @@ def test_mysuru_vijayanagar_p005_decision_isolation(monkeypatch):
     assert res_p1.json()["has_feasible_solution"] is False
 
 
+def test_citizen_complaint_portal_and_investigation_lifecycle():
+    """Verify full public citizen complaint submission, RBAC, clustering, hydraulic investigation, work order, engineer repair, tracking, and closure."""
+    from pathlib import Path
+    from backend.complaints import public_submit_limiter, public_track_limiter
+
+    public_submit_limiter.reset()
+    public_track_limiter.reset()
+
+    # Clean up prior test-fixture complaints & linked clusters for deterministic re-runs
+    from backend.database import SessionLocal
+    from backend.models import CitizenComplaint, ComplaintCluster, Incident
+    _db = SessionLocal()
+    try:
+        test_phones = ["+919876543210", "+919112233445", "+919900112233"]
+        old_cmps = _db.query(CitizenComplaint).filter(CitizenComplaint.contact_phone.in_(test_phones)).all()
+        old_clu_ids = {c.cluster_id for c in old_cmps if c.cluster_id}
+        for c in old_cmps:
+            c.status = "Closed"
+        if old_clu_ids:
+            for cl in _db.query(ComplaintCluster).filter(ComplaintCluster.id.in_(list(old_clu_ids))).all():
+                if cl.linked_incident_id:
+                    li = _db.query(Incident).filter(Incident.id == cl.linked_incident_id).first()
+                    if li:
+                        li.status = "Closed"
+                cl.status = "Closed"
+        _db.commit()
+    finally:
+        _db.close()
+
+    # Load Vijayanagar Mysuru network & run baseline
+    vij_path = Path("backend/data/mysuru_vijayanagar_demo.inp")
+    with open(vij_path, "rb") as f:
+        assert client.post(
+            "/api/network/upload",
+            data={"location_name": "Vijayanagar, Mysuru, Karnataka, India", "anchor_lat": "12.333285", "anchor_lon": "76.612560", "coord_mode": "auto"},
+            files={"file": ("mysuru_vijayanagar_demo.inp", f, "application/octet-stream")},
+        ).status_code == 200
+    assert client.post("/api/baseline/run", json={}).status_code == 200
+
+    # 1. Public geo context exposes anchor without internal hydraulic nodes
+    pub_geo = client.get("/api/public/geo/context")
+    assert pub_geo.status_code == 200
+    gdata = pub_geo.json()
+    assert "center_lat" in gdata and "center_lon" in gdata
+    assert "pipes" not in gdata and "junctions" not in gdata
+
+    # 2. Unauthenticated call to admin complaints must fail with 401
+    assert client.get("/api/admin/complaints").status_code == 401
+
+    # 3. Invalid photo magic bytes must be rejected (422)
+    bad_photo = client.post(
+        "/api/public/complaints",
+        data={
+            "category": "leakage_burst",
+            "description": "Pipe bursting on 4th main road near corner park.",
+            "latitude": "12.3335",
+            "longitude": "76.6128",
+            "contact_name": "Ramesh Kumar",
+            "contact_phone": "+919876543210",
+        },
+        files={"photo": ("evil.png", b"NOT_A_REAL_PNG_FILE", "image/png")},
+    )
+    assert bad_photo.status_code == 422
+
+    # 4. Citizen submits leakage complaint with valid PNG image
+    valid_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xff\xff?\x00\x05\xfe\x02\xfe\xdc\xccY\xe7\x00\x00\x00\x00IEND\xaeB`\x82"
+    sub1 = client.post(
+        "/api/public/complaints",
+        data={
+            "category": "leakage_burst",
+            "description": "Visible water gushing near kerb valve chamber outside 4th Cross.",
+            "latitude": "12.333500",
+            "longitude": "76.612800",
+            "address_text": "4th Cross, Vijayanagar 2nd Stage",
+            "household_scope": "multiple",
+            "affected_households_est": "6",
+            "contact_name": "Ramesh Kumar",
+            "contact_phone": "+919876543210",
+            "contact_email": "ramesh@example.com",
+        },
+        files={"photo": ("leak_photo.png", valid_png, "image/png")},
+    )
+    assert sub1.status_code == 200
+    c1 = sub1.json()
+    assert c1["complaint_code"].startswith("CMP-")
+    assert len(c1["verification_code"]) == 6
+    assert c1["complaint_status"] == "New"
+    # Honest notification reporting: SMTP/SMS not configured -> must NOT claim 'sent'
+    assert c1["notification"]["external_delivery_confirmed"] is False
+
+    # 5. Submitting a complaint MUST NOT auto-inject a simulated burst into the network!
+    elems_after = client.get("/api/network/elements").json()
+    assert elems_after["hydraulic_state"]["phase"] == "normal"
+    assert elems_after["hydraulic_state"]["injected_burst_pipe"] is None
+
+    # 6. Second nearby low-pressure / no-water complaint (~40m away) -> low_pressure cluster check + nearby leak
+    sub2 = client.post(
+        "/api/public/complaints",
+        data={
+            "category": "low_pressure",
+            "description": "Overhead tank not filling, very weak tap pressure since 6 AM.",
+            "latitude": "12.333700",
+            "longitude": "76.612950",
+            "address_text": "5th Cross, Vijayanagar",
+            "household_scope": "multiple",
+            "affected_households_est": "4",
+            "contact_name": "Anita Sharma",
+            "contact_phone": "+919112233445",
+        },
+    )
+    assert sub2.status_code == 200
+    c2 = sub2.json()
+
+    # Third nearby low-pressure complaint in same hydraulic zone -> triggers cluster alert!
+    sub3 = client.post(
+        "/api/public/complaints",
+        data={
+            "category": "low_pressure",
+            "description": "Multiple homes on same street have low tap flow this morning.",
+            "latitude": "12.333820",
+            "longitude": "76.613050",
+            "household_scope": "multiple",
+            "affected_households_est": "8",
+            "contact_name": "Vikram Rao",
+            "contact_phone": "+919900112233",
+        },
+    )
+    assert sub3.status_code == 200
+    c3 = sub3.json()
+    assert c3["cluster_alert"] is not None
+
+    # 7. Wrong verification fails tracking; valid verification succeeds
+    assert client.get("/api/public/complaints/track", params={"complaint_code": c1["complaint_code"], "verification_code": "WRONG1"}).status_code == 403
+    trk_ok = client.get("/api/public/complaints/track", params={"complaint_code": c1["complaint_code"], "verification_code": c1["verification_code"]})
+    assert trk_ok.status_code == 200
+    assert trk_ok.json()["status"] == "New"
+
+    # 8. Login as Authority Operator (RBAC bearer token) & Field Engineer
+    auth_login = client.post("/api/auth/login", json={"portal_type": "authority", "username": "operator@aquapilot.gov", "password": "pw"}).json()
+    auth_hdr = {"Authorization": f"Bearer {auth_login['access_token']}"}
+    eng_login = client.post("/api/auth/login", json={"portal_type": "engineer", "username": "1", "password": "pw"}).json()
+    eng_hdr = {"Authorization": f"Bearer {eng_login['access_token']}"}
+
+    # Role restriction: Field Engineer cannot trigger admin-only /investigate
+    lst = client.get("/api/admin/complaints", headers=auth_hdr)
+    assert lst.status_code == 200
+    ldata = lst.json()
+    assert ldata["summary"]["total"] >= 3
+    assert len(ldata["clusters"]) >= 1
+    comp1_id = next(x["id"] for x in ldata["complaints"] if x["complaint_code"] == c1["complaint_code"])
+    comp2_id = next(x["id"] for x in ldata["complaints"] if x["complaint_code"] == c2["complaint_code"])
+    comp3_id = next(x["id"] for x in ldata["complaints"] if x["complaint_code"] == c3["complaint_code"])
+
+    assert client.post(f"/api/admin/complaints/{comp1_id}/investigate", headers=eng_hdr).status_code == 403
+
+    # 9. Authenticated photo retrieval & detail inspection
+    assert client.get(f"/api/admin/complaints/{comp1_id}/photo", headers=auth_hdr).status_code == 200
+    detail = client.get(f"/api/admin/complaints/{comp1_id}", headers=auth_hdr).json()
+    assert len(detail["nearby_complaints"]) >= 2
+    inv = detail["investigation"]
+    assert inv["network_loaded"] is True
+    assert len(inv["candidate_junctions"]) >= 3
+    assert len(inv["candidate_pipes"]) >= 3
+    assert inv["actual_sensor_readings"]["sensor_data_available"] is False
+    assert "No live or CSV telemetry readings" in inv["limitation_notice"]
+
+    # Now upload/stream live sensor readings & re-investigate -> real sensor comparison appears
+    client.get("/api/monitoring/readings")
+    inv_res = client.post(f"/api/admin/complaints/{comp1_id}/investigate", headers=auth_hdr)
+    assert inv_res.status_code == 200
+    inv_updated = inv_res.json()
+    assert inv_updated["status"] == "Under Investigation"
+    assert len(inv_updated["nearby_complaints"]) >= 2
+    assert len(inv_updated["investigation"]["supply_paths"]) >= 1
+
+    # 10. Cluster duplicate-incident prevention: creating incident on comp2 links comp3 to SAME incident
+    inc2 = client.post(f"/api/admin/complaints/{comp2_id}/create-incident", json={}, headers=auth_hdr).json()
+    assert inc2["created"] is True
+    inc3 = client.post(f"/api/admin/complaints/{comp3_id}/create-incident", json={}, headers=auth_hdr).json()
+    assert inc3["created"] is False
+    assert inc3["incident_id"] == inc2["incident_id"]
+
+    # 11. Operator assigns engineer & creates work order on comp1
+    top_pipe = inv_updated["investigation"]["candidate_pipes"][0]["pipe_id"]
+    assign_res = client.post(
+        f"/api/admin/complaints/{comp1_id}/assign",
+        json={"engineer_id": eng_login["user"]["id"], "suspected_pipe": top_pipe, "investigation_instructions": "Check kerb valve and clamp leak."},
+        headers=auth_hdr,
+    )
+    assert assign_res.status_code == 200
+    wo = assign_res.json()["work_order"]
+    assert wo["complaint_code"] == c1["complaint_code"]
+    assert assign_res.json()["complaint"]["status"] == "Assigned"
+
+    # 12. Engineer records inspection outcome, repair photo, and marks Awaiting Verification -> Resolved
+    ev_res = client.post(
+        f"/api/work-orders/{wo['id']}/evidence",
+        data={"photo_type": "repair", "caption": "Clamped burst main"},
+        files={"file": ("after.png", valid_png, "image/png")},
+    )
+    assert ev_res.status_code == 200
+
+    wo_patch = client.patch(
+        f"/api/work-orders/{wo['id']}",
+        json={"status": "Awaiting Verification", "inspection_outcome": "Confirmed hairline crack at joint", "repair_action": "Installed stainless repair sleeve"},
+    )
+    assert wo_patch.status_code == 200
+    assert wo_patch.json()["evidence_count"] >= 1
+
+    # Track public complaint via registered phone -> sees Awaiting Verification + engineer first name
+    trk_mid = client.get("/api/public/complaints/track", params={"complaint_code": c1["complaint_code"], "contact": "+919876543210"})
+    assert trk_mid.status_code == 200
+    assert trk_mid.json()["status"] == "Awaiting Verification"
+    assert trk_mid.json()["engineer_assigned"] is True
+
+    # 13. Operator closes complaint after hydraulic recovery verification
+    close_res = client.post(
+        f"/api/admin/complaints/{comp1_id}/close",
+        json={"resolution_summary": "Sleeve repair pressure-tested and supply normalized.", "verify_recovery": True},
+        headers=auth_hdr,
+    )
+    assert close_res.status_code == 200
+    closed_data = close_res.json()
+    assert closed_data["complaint"]["status"] == "Closed"
+    assert closed_data["recovery_verification"]["pressure_recovery_pct"] >= 95.0
+
+    # Final citizen tracking reflects Closed resolution
+    trk_end = client.get("/api/public/complaints/track", params={"complaint_code": c1["complaint_code"], "verification_code": c1["verification_code"]})
+    assert trk_end.status_code == 200
+    assert trk_end.json()["status"] == "Closed"
+    assert "pressure-tested" in trk_end.json()["resolution_summary"]
+
+
+
 
 
 

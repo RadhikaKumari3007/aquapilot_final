@@ -60,3 +60,20 @@ def init_db():
             }
             if "is_verified" not in fac_cols:
                 conn.exec_driver_sql("ALTER TABLE critical_facilities ADD COLUMN is_verified INTEGER DEFAULT 0")
+
+            wo_cols = {
+                row[1]
+                for row in conn.exec_driver_sql("PRAGMA table_info(work_orders)").fetchall()
+            }
+            wo_migrations = [
+                ("complaint_id", "INTEGER"),
+                ("location_desc", "TEXT"),
+                ("suspected_components_json", "TEXT"),
+                ("investigation_instructions", "TEXT"),
+                ("inspection_outcome", "TEXT"),
+                ("repair_action", "TEXT"),
+                ("assigned_at", "DATETIME"),
+            ]
+            for col_name, col_def in wo_migrations:
+                if col_name not in wo_cols:
+                    conn.exec_driver_sql(f"ALTER TABLE work_orders ADD COLUMN {col_name} {col_def}")

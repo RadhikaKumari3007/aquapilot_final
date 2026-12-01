@@ -327,8 +327,12 @@ class EngineerResponse(BaseModel):
 
 class WorkOrderCreate(BaseModel):
     incident_id: int
+    complaint_id: Optional[int] = None
     engineer_id: Optional[int] = None
     suspected_pipe: str
+    location_desc: Optional[str] = None
+    suspected_components: Optional[Dict[str, Any]] = None
+    investigation_instructions: Optional[str] = None
     priority: str = "High"
     notes: Optional[str] = None
 
@@ -337,13 +341,22 @@ class WorkOrderResponse(BaseModel):
     id: int
     order_code: str
     incident_id: int
+    complaint_id: Optional[int] = None
+    complaint_code: Optional[str] = None
     engineer_id: Optional[int]
     engineer_name: Optional[str] = None
     suspected_pipe: str
     actual_damaged_pipe: Optional[str]
+    location_desc: Optional[str] = None
+    suspected_components: Optional[Dict[str, Any]] = None
+    investigation_instructions: Optional[str] = None
+    inspection_outcome: Optional[str] = None
+    repair_action: Optional[str] = None
+    evidence_count: int = 0
     priority: str
     status: str
     notes: Optional[str]
+    assigned_at: Optional[datetime] = None
     created_at: datetime
     completed_at: Optional[datetime]
 
@@ -354,6 +367,8 @@ class WorkOrderUpdate(BaseModel):
     status: Optional[str] = None
     actual_damaged_pipe: Optional[str] = None
     notes: Optional[str] = None
+    inspection_outcome: Optional[str] = None
+    repair_action: Optional[str] = None
 
 
 class AssignEngineerRequest(BaseModel):
@@ -407,3 +422,44 @@ class LoginResponse(BaseModel):
     portal_type: str
     message: str
     user: Dict[str, Any]
+    access_token: Optional[str] = None
+    token_type: str = "bearer"
+
+
+# ==========================================
+# Citizen Water Complaint Portal Schemas
+# ==========================================
+class ComplaintStatusUpdateRequest(BaseModel):
+    status: str
+    note: Optional[str] = None
+    operator_findings: Optional[str] = None
+
+
+class ComplaintAssignEngineerRequest(BaseModel):
+    engineer_id: int
+    investigation_instructions: Optional[str] = None
+    suspected_pipe: Optional[str] = None
+
+
+class ComplaintNoteRequest(BaseModel):
+    note: str
+    operator_findings: Optional[str] = None
+
+
+class ComplaintCreateIncidentRequest(BaseModel):
+    suspected_pipe: Optional[str] = None
+    severity: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class ComplaintCreateWorkOrderRequest(BaseModel):
+    engineer_id: Optional[int] = None
+    suspected_pipe: Optional[str] = None
+    investigation_instructions: Optional[str] = None
+    priority: Optional[str] = None
+
+
+class ComplaintCloseRequest(BaseModel):
+    resolution_summary: str
+    operator_findings: Optional[str] = None
+    verify_recovery: bool = False

@@ -5,6 +5,7 @@ import io
 import json
 import logging
 import os
+import secrets
 import shutil
 from pathlib import Path
 from typing import List, Optional
@@ -21,6 +22,8 @@ from fastapi import (
     FastAPI,
     Depends,
     HTTPException,
+    Query,
+    Request,
     UploadFile,
     File,
     Form,
@@ -29,6 +32,7 @@ from fastapi import (
     status,
 )
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 import wntr
 
@@ -49,6 +53,10 @@ from backend.models import (
     RepairEvidence,
     RecoveryResult,
     PerformanceTest,
+    CitizenComplaint,
+    ComplaintCluster,
+    ComplaintTimeline,
+    NotificationLog,
 )
 from backend.schemas import (
     HealthResponse,
@@ -87,15 +95,38 @@ from backend.schemas import (
     PerformanceMetricsResponse,
     LoginRequest,
     LoginResponse,
+    ComplaintStatusUpdateRequest,
+    ComplaintAssignEngineerRequest,
+    ComplaintNoteRequest,
+    ComplaintCreateIncidentRequest,
+    ComplaintCreateWorkOrderRequest,
+    ComplaintCloseRequest,
 )
 from backend.engine import engine_instance, HydraulicEngine
 from backend.geo import (
     DEFAULT_DEMO_LOCATION,
     fetch_real_osm_features,
+    haversine_m,
     match_facilities_with_osm,
     search_locations,
 )
 from backend.gemini_validator import validate_decision_with_gemini
+from backend.auth import create_access_token, decode_access_token, extract_bearer_token, require_roles
+from backend.notifications import notification_dispatcher
+from backend.complaints import (
+    COMPLAINT_CATEGORIES,
+    VALID_COMPLAINT_STATUSES,
+    generate_verification_code,
+    hash_verification_code,
+    investigate_complaint_hydraulics,
+    public_submit_limiter,
+    public_track_limiter,
+    recompute_clusters_and_priority,
+    serialize_complaint_admin,
+    serialize_complaint_public,
+    validate_and_save_complaint_photo,
+    verify_citizen_access,
+)
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("aquapilot.main")
@@ -1216,6 +1247,41 @@ def add_engineer(eng: EngineerCreate, db: Session = Depends(get_db)):
     return record
 
 
+def _serialize_work_order(db: Session, o: WorkOrder) -> WorkOrderResponse:
+    eng_name = o.engineer.name if o.engineer else None
+    comp = db.query(CitizenComplaint).filter(CitizenComplaint.id == o.complaint_id).first() if o.complaint_id else None
+    susc = None
+    if o.suspected_components_json:
+        try:
+            susc = json.loads(o.suspected_components_json)
+        except Exception:
+            susc = None
+    ev_cnt = db.query(RepairEvidence).filter(RepairEvidence.work_order_id == o.id).count()
+    return WorkOrderResponse(
+        id=o.id,
+        order_code=o.order_code,
+        incident_id=o.incident_id,
+        complaint_id=o.complaint_id,
+        complaint_code=comp.complaint_code if comp else None,
+        engineer_id=o.engineer_id,
+        engineer_name=eng_name,
+        suspected_pipe=o.suspected_pipe,
+        actual_damaged_pipe=o.actual_damaged_pipe,
+        location_desc=o.location_desc,
+        suspected_components=susc,
+        investigation_instructions=o.investigation_instructions,
+        inspection_outcome=o.inspection_outcome,
+        repair_action=o.repair_action,
+        evidence_count=ev_cnt,
+        priority=o.priority,
+        status=o.status,
+        notes=o.notes,
+        assigned_at=o.assigned_at,
+        created_at=o.created_at,
+        completed_at=o.completed_at,
+    )
+
+
 @app.post("/api/auth/login", response_model=LoginResponse)
 def login_portal(req: LoginRequest, db: Session = Depends(get_db)):
     """
@@ -1228,16 +1294,21 @@ def login_portal(req: LoginRequest, db: Session = Depends(get_db)):
     password = (req.password or "").strip()
 
     if portal == "authority":
+        user_obj = {
+            "id": 1,
+            "name": "Municipal Authority Operator",
+            "email": req.username or "operator@aquapilot.gov",
+            "role": "Authority",
+            "portal_type": "authority",
+        }
+        token = create_access_token(user_obj)
         return LoginResponse(
             success=True,
             portal_type="authority",
             message="Authenticated to AquaPilot Central Operations Command.",
-            user={
-                "id": 1,
-                "name": "Municipal Authority Operator",
-                "email": req.username or "operator@aquapilot.gov",
-                "role": "Authority",
-            },
+            user=user_obj,
+            access_token=token,
+            token_type="bearer",
         )
     else:
         # Field Engineer Login
@@ -1258,19 +1329,24 @@ def login_portal(req: LoginRequest, db: Session = Depends(get_db)):
         if not matched_eng:
             matched_eng = engineers[0]
 
+        user_obj = {
+            "id": matched_eng.id,
+            "name": matched_eng.name,
+            "email": matched_eng.email,
+            "phone": matched_eng.phone,
+            "specialty": matched_eng.specialty,
+            "status": matched_eng.status,
+            "role": "Field Engineer",
+            "portal_type": "engineer",
+        }
+        token = create_access_token(user_obj)
         return LoginResponse(
             success=True,
             portal_type="engineer",
             message=f"Welcome, Engineer {matched_eng.name}. Logged into Field Response Hub.",
-            user={
-                "id": matched_eng.id,
-                "name": matched_eng.name,
-                "email": matched_eng.email,
-                "phone": matched_eng.phone,
-                "specialty": matched_eng.specialty,
-                "status": matched_eng.status,
-                "role": "Field Engineer",
-            },
+            user=user_obj,
+            access_token=token,
+            token_type="bearer",
         )
 
 
@@ -1278,53 +1354,19 @@ def login_portal(req: LoginRequest, db: Session = Depends(get_db)):
 def get_engineer_work_orders(engineer_id: int, db: Session = Depends(get_db)):
     """Returns work orders specifically assigned to a particular field engineer."""
     orders = db.query(WorkOrder).filter(WorkOrder.engineer_id == engineer_id).order_by(WorkOrder.id.desc()).all()
-    res = []
-    for o in orders:
-        eng_name = o.engineer.name if o.engineer else None
-        res.append(WorkOrderResponse(
-            id=o.id,
-            order_code=o.order_code,
-            incident_id=o.incident_id,
-            engineer_id=o.engineer_id,
-            engineer_name=eng_name,
-            suspected_pipe=o.suspected_pipe,
-            actual_damaged_pipe=o.actual_damaged_pipe,
-            priority=o.priority,
-            status=o.status,
-            notes=o.notes,
-            created_at=o.created_at,
-            completed_at=o.completed_at,
-        ))
-    return res
+    return [_serialize_work_order(db, o) for o in orders]
 
 
 @app.get("/api/work-orders", response_model=List[WorkOrderResponse])
 def list_work_orders(db: Session = Depends(get_db)):
     """Lists work orders."""
     orders = db.query(WorkOrder).order_by(WorkOrder.id.desc()).all()
-    res = []
-    for o in orders:
-        eng_name = o.engineer.name if o.engineer else None
-        res.append(WorkOrderResponse(
-            id=o.id,
-            order_code=o.order_code,
-            incident_id=o.incident_id,
-            engineer_id=o.engineer_id,
-            engineer_name=eng_name,
-            suspected_pipe=o.suspected_pipe,
-            actual_damaged_pipe=o.actual_damaged_pipe,
-            priority=o.priority,
-            status=o.status,
-            notes=o.notes,
-            created_at=o.created_at,
-            completed_at=o.completed_at,
-        ))
-    return res
+    return [_serialize_work_order(db, o) for o in orders]
 
 
 @app.post("/api/work-orders", response_model=WorkOrderResponse)
 def create_work_order(wo: WorkOrderCreate, db: Session = Depends(get_db)):
-    """Creates a work order for an incident."""
+    """Creates a work order for an incident (and optional linked complaint)."""
     order_code = f"WO-{int(datetime.now(timezone.utc).timestamp()) % 100000}"
     eng_id = wo.engineer_id
     if not eng_id:
@@ -1333,40 +1375,30 @@ def create_work_order(wo: WorkOrderCreate, db: Session = Depends(get_db)):
             eng_id = first_eng.id
             first_eng.status = "On Duty"
 
+    now_dt = datetime.now(timezone.utc)
     record = WorkOrder(
         order_code=order_code,
         incident_id=wo.incident_id,
+        complaint_id=wo.complaint_id,
         engineer_id=eng_id,
         suspected_pipe=wo.suspected_pipe,
+        location_desc=wo.location_desc,
+        suspected_components_json=json.dumps(wo.suspected_components) if wo.suspected_components else None,
+        investigation_instructions=wo.investigation_instructions,
         priority=wo.priority,
         status="Assigned",
         notes=wo.notes or "Immediate dispatch required for pipeline isolation and repair.",
+        assigned_at=now_dt if eng_id else None,
     )
     db.add(record)
 
-    # Update incident status
     inc = db.query(Incident).filter(Incident.id == wo.incident_id).first()
     if inc:
         inc.status = "Dispatched"
 
     db.commit()
     db.refresh(record)
-
-    eng_name = record.engineer.name if record.engineer else None
-    return WorkOrderResponse(
-        id=record.id,
-        order_code=record.order_code,
-        incident_id=record.incident_id,
-        engineer_id=record.engineer_id,
-        engineer_name=eng_name,
-        suspected_pipe=record.suspected_pipe,
-        actual_damaged_pipe=record.actual_damaged_pipe,
-        priority=record.priority,
-        status=record.status,
-        notes=record.notes,
-        created_at=record.created_at,
-        completed_at=record.completed_at,
-    )
+    return _serialize_work_order(db, record)
 
 
 @app.post("/api/work-orders/{work_order_id}/assign", response_model=WorkOrderResponse)
@@ -1381,37 +1413,31 @@ def assign_engineer(work_order_id: int, req: AssignEngineerRequest, db: Session 
 
     wo.engineer_id = eng.id
     wo.status = "Assigned"
+    wo.assigned_at = datetime.now(timezone.utc)
     eng.status = "On Duty"
     db.commit()
     db.refresh(wo)
-
-    return WorkOrderResponse(
-        id=wo.id,
-        order_code=wo.order_code,
-        incident_id=wo.incident_id,
-        engineer_id=wo.engineer_id,
-        engineer_name=eng.name,
-        suspected_pipe=wo.suspected_pipe,
-        actual_damaged_pipe=wo.actual_damaged_pipe,
-        priority=wo.priority,
-        status=wo.status,
-        notes=wo.notes,
-        created_at=wo.created_at,
-        completed_at=wo.completed_at,
-    )
+    return _serialize_work_order(db, wo)
 
 
 @app.patch("/api/work-orders/{work_order_id}", response_model=WorkOrderResponse)
 def update_work_order(work_order_id: int, req: WorkOrderUpdate, db: Session = Depends(get_db)):
-    """Updates work order status and notes."""
+    """Updates work order status, field inspection outcome, repair action, and syncs linked complaint."""
     wo = db.query(WorkOrder).filter(WorkOrder.id == work_order_id).first()
     if not wo:
         raise HTTPException(status_code=404, detail="Work order not found.")
 
+    now_dt = datetime.now(timezone.utc)
     if req.status:
         wo.status = req.status
-        if req.status in ["Completed", "Verified and Closed", "Resolved"]:
-            wo.completed_at = datetime.now(timezone.utc)
+        if req.status in ["Completed", "Verified and Closed", "Resolved", "Closed"]:
+            wo.completed_at = now_dt
+            if wo.incident:
+                wo.incident.status = "Repaired / Verifying"
+            if wo.engineer:
+                wo.engineer.status = "Available"
+        elif req.status == "Awaiting Verification":
+            wo.completed_at = now_dt
             if wo.incident:
                 wo.incident.status = "Repaired / Verifying"
             if wo.engineer:
@@ -1421,7 +1447,7 @@ def update_work_order(work_order_id: int, req: WorkOrderUpdate, db: Session = De
                 wo.incident.status = "In Progress"
             if wo.engineer:
                 wo.engineer.status = "On Duty"
-        elif req.status in ["On Site", "Repair In Progress"]:
+        elif req.status in ["On Site", "Repair In Progress", "Work in Progress"]:
             if wo.incident:
                 wo.incident.status = "In Progress"
             if wo.engineer:
@@ -1430,25 +1456,52 @@ def update_work_order(work_order_id: int, req: WorkOrderUpdate, db: Session = De
         wo.actual_damaged_pipe = req.actual_damaged_pipe
     if req.notes:
         wo.notes = req.notes
+    if req.inspection_outcome:
+        wo.inspection_outcome = req.inspection_outcome
+    if req.repair_action:
+        wo.repair_action = req.repair_action
+
+    # Synchronize linked citizen complaints cleanly
+    if wo.complaint_id:
+        comp = db.query(CitizenComplaint).filter(CitizenComplaint.id == wo.complaint_id).first()
+        if comp:
+            old_cs = comp.status
+            if req.status in ["Accepted", "En Route", "On Site", "Repair In Progress", "Work in Progress"]:
+                comp.status = "Work in Progress"
+            elif req.status in ["Completed", "Awaiting Verification"]:
+                comp.status = "Awaiting Verification"
+            elif req.status in ["Resolved", "Verified and Closed", "Closed"]:
+                comp.status = "Resolved"
+                comp.resolved_at = comp.resolved_at or now_dt
+                if req.repair_action or req.notes:
+                    comp.resolution_summary = req.repair_action or req.notes
+            comp.updated_at = now_dt
+            if comp.status != old_cs or req.inspection_outcome or req.repair_action:
+                note_txt = " | ".join(filter(None, [
+                    f"Work Order {wo.order_code} updated to '{wo.status}'.",
+                    f"Inspection: {req.inspection_outcome}" if req.inspection_outcome else None,
+                    f"Repair Action: {req.repair_action}" if req.repair_action else None,
+                    req.notes if (req.notes and not req.repair_action) else None,
+                ]))
+                db.add(ComplaintTimeline(
+                    complaint_id=comp.id,
+                    event_type="field_update",
+                    old_status=old_cs,
+                    new_status=comp.status,
+                    actor=wo.engineer.name if wo.engineer else "Field Engineer",
+                    note=note_txt,
+                ))
+                if comp.status == "Resolved" and old_cs != "Resolved":
+                    notification_dispatcher.dispatch_event(
+                        db,
+                        comp,
+                        "resolved",
+                        f"Field repair completed for complaint {comp.complaint_code}. Pending/complete verification: {comp.resolution_summary or 'Restored'}.",
+                    )
 
     db.commit()
     db.refresh(wo)
-
-    eng_name = wo.engineer.name if wo.engineer else None
-    return WorkOrderResponse(
-        id=wo.id,
-        order_code=wo.order_code,
-        incident_id=wo.incident_id,
-        engineer_id=wo.engineer_id,
-        engineer_name=eng_name,
-        suspected_pipe=wo.suspected_pipe,
-        actual_damaged_pipe=wo.actual_damaged_pipe,
-        priority=wo.priority,
-        status=wo.status,
-        notes=wo.notes,
-        created_at=wo.created_at,
-        completed_at=wo.completed_at,
-    )
+    return _serialize_work_order(db, wo)
 
 
 @app.post("/api/work-orders/{work_order_id}/evidence")
@@ -1459,16 +1512,22 @@ async def upload_repair_evidence(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
 ):
-    """Uploads repair photograph evidence."""
+    """Uploads repair photograph evidence securely."""
     wo = db.query(WorkOrder).filter(WorkOrder.id == work_order_id).first()
     if not wo:
         raise HTTPException(status_code=404, detail="Work order not found.")
 
-    safe_filename = f"evidence_{work_order_id}_{int(datetime.now(timezone.utc).timestamp())}_{file.filename}"
-    file_path = UPLOADS_DIR / safe_filename
-    with open(file_path, "wb") as buffer:
-        shutil.copyfileobj(file.file, buffer)
+    raw = await file.read()
+    try:
+        safe_name = validate_and_save_complaint_photo(
+            file.filename or "evidence.jpg",
+            raw,
+            UPLOADS_DIR / "evidence",
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
 
+    file_path = UPLOADS_DIR / "evidence" / safe_name
     record = RepairEvidence(
         work_order_id=wo.id,
         photo_type=photo_type,
@@ -1483,8 +1542,23 @@ async def upload_repair_evidence(
         "status": "success",
         "evidence_id": record.id,
         "photo_type": record.photo_type,
-        "filename": safe_filename,
+        "filename": safe_name,
     }
+
+
+@app.get("/api/work-orders/{work_order_id}/evidence")
+def list_repair_evidence(work_order_id: int, db: Session = Depends(get_db)):
+    """Lists uploaded evidence metadata for a work order."""
+    items = db.query(RepairEvidence).filter(RepairEvidence.work_order_id == work_order_id).all()
+    return [
+        {
+            "id": e.id,
+            "photo_type": e.photo_type,
+            "caption": e.caption,
+            "uploaded_at": e.uploaded_at.isoformat() if e.uploaded_at else None,
+        }
+        for e in items
+    ]
 
 
 # ==========================================
@@ -1636,3 +1710,798 @@ async def websocket_monitoring(websocket: WebSocket):
         logger.info("WebSocket client disconnected.")
     except Exception as e:
         logger.error(f"WebSocket error: {str(e)}")
+
+
+# ==========================================
+# 9. Public Citizen Complaint Portal & Admin Investigation APIs
+# ==========================================
+def _sync_active_network_for_complaints(db: Session) -> Optional[Network]:
+    network = db.query(Network).filter(Network.is_active == True).order_by(Network.id.desc()).first()
+    if network and (engine_instance.active_network_file != network.file_path or engine_instance.active_wn is None) and Path(network.file_path).exists():
+        _sync_engine_with_network(network)
+    return network
+
+
+@app.get("/api/public/geo/context")
+def get_public_geo_context(q: Optional[str] = Query(default=None), db: Session = Depends(get_db)):
+    """Public map center & address search for AquaPilot Citizen Connect (exposes no internal network elements)."""
+    network = db.query(Network).filter(Network.is_active == True).order_by(Network.id.desc()).first()
+    anchor_lat = float(network.anchor_lat) if (network and network.anchor_lat) else DEFAULT_DEMO_LOCATION["lat"]
+    anchor_lon = float(network.anchor_lon) if (network and network.anchor_lon) else DEFAULT_DEMO_LOCATION["lon"]
+    loc_name = network.location_name if (network and network.location_name) else DEFAULT_DEMO_LOCATION["location_name"]
+
+    results = []
+    if q and q.strip():
+        results = search_locations(q.strip(), limit=6)
+
+    return {
+        "service_area": loc_name,
+        "center_lat": anchor_lat,
+        "center_lon": anchor_lon,
+        "categories": [
+            {"key": k, "label": v["label"]}
+            for k, v in COMPLAINT_CATEGORIES.items()
+        ],
+        "search_results": results,
+    }
+
+
+@app.post("/api/public/complaints")
+async def submit_public_complaint(
+    request: Request,
+    category: str = Form(...),
+    description: str = Form(...),
+    latitude: float = Form(...),
+    longitude: float = Form(...),
+    address_text: str = Form(""),
+    started_at: str = Form(""),
+    household_scope: str = Form("single"),
+    affected_households_est: int = Form(1),
+    contact_name: str = Form(...),
+    contact_phone: str = Form(""),
+    contact_email: str = Form(""),
+    photo: Optional[UploadFile] = File(None),
+    db: Session = Depends(get_db),
+):
+    """Public citizen complaint submission with validation, rate limiting, and secure image upload."""
+    client_ip = request.client.host if request.client else "unknown"
+    allowed, retry_after = public_submit_limiter.check(client_ip)
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Rate limit exceeded. Please wait {retry_after} seconds before submitting another complaint.",
+        )
+
+    cat = category.strip().lower()
+    if cat not in COMPLAINT_CATEGORIES:
+        raise HTTPException(status_code=422, detail=f"Invalid complaint category '{category}'. Allowed: {list(COMPLAINT_CATEGORIES.keys())}")
+
+    desc = description.strip()
+    if len(desc) < 5 or len(desc) > 2000:
+        raise HTTPException(status_code=422, detail="Description must be between 5 and 2000 characters.")
+
+    if not (-90.0 <= float(latitude) <= 90.0 and -180.0 <= float(longitude) <= 180.0):
+        raise HTTPException(status_code=422, detail="Latitude must be [-90, 90] and longitude [-180, 180].")
+
+    c_name = contact_name.strip()
+    c_phone = contact_phone.strip()
+    c_email = contact_email.strip()
+    if len(c_name) < 2:
+        raise HTTPException(status_code=422, detail="Contact name is required for follow-up.")
+    if not c_phone and not c_email:
+        raise HTTPException(status_code=422, detail="Please provide at least a phone number or email address for follow-up.")
+    if c_email and ("@" not in c_email or "." not in c_email.split("@")[-1]):
+        raise HTTPException(status_code=422, detail="Please enter a valid contact email address.")
+
+    hh_scope = "multiple" if str(household_scope).strip().lower() == "multiple" else "single"
+    hh_est = max(1, min(10000, int(affected_households_est or (5 if hh_scope == "multiple" else 1))))
+    if hh_scope == "multiple" and hh_est < 2:
+        hh_est = 2
+
+    saved_photo_name: Optional[str] = None
+    if photo is not None and photo.filename:
+        raw_img = await photo.read()
+        try:
+            saved_photo_name = validate_and_save_complaint_photo(
+                photo.filename,
+                raw_img,
+                UPLOADS_DIR / "complaints",
+            )
+        except ValueError as ve:
+            raise HTTPException(status_code=422, detail=str(ve))
+
+    network = _sync_active_network_for_complaints(db)
+    now_dt = datetime.now(timezone.utc)
+    verif_pin = generate_verification_code()
+    comp_code = f"CMP-{now_dt.strftime('%Y%m%d')}-{os.urandom(3).hex().upper()}"
+
+    record = CitizenComplaint(
+        complaint_code=comp_code,
+        verification_code_hash=hash_verification_code(verif_pin),
+        category=cat,
+        description=desc,
+        address_text=address_text.strip()[:300] if address_text else None,
+        latitude=round(float(latitude), 6),
+        longitude=round(float(longitude), 6),
+        started_at=started_at.strip()[:80] if started_at else now_dt.isoformat(),
+        household_scope=hh_scope,
+        affected_households_est=hh_est,
+        contact_name=c_name[:120],
+        contact_phone=c_phone[:40] if c_phone else None,
+        contact_email=c_email[:140] if c_email else None,
+        network_id=network.id if network else None,
+        status="New",
+        priority="Normal",
+        photo_path=str(UPLOADS_DIR / "complaints" / saved_photo_name) if saved_photo_name else None,
+        created_at=now_dt,
+        updated_at=now_dt,
+    )
+    db.add(record)
+    db.flush()
+
+    # Non-destructive topological pre-analysis & spatial-hydraulic clustering (never auto-injects bursts)
+    facilities_recs = _ensure_network_facilities(db)
+    inv = investigate_complaint_hydraulics(
+        db=db,
+        engine_instance=engine_instance,
+        complaint=record,
+        monitoring_state=monitoring_state,
+        custom_facilities=_facilities_to_dicts(facilities_recs),
+    )
+    record.investigation_json = json.dumps(inv)
+    record.candidate_components_json = json.dumps({
+        "top_junctions": [j["node_id"] for j in inv.get("candidate_junctions", [])[:3]],
+        "top_pipes": [p["pipe_id"] for p in inv.get("candidate_pipes", [])[:4]],
+        "top_valves": [v["valve_id"] for v in inv.get("relevant_valves", [])[:4]],
+        "corridor_nodes": inv.get("hydraulic_corridor_nodes", []),
+    })
+
+    cluster = recompute_clusters_and_priority(db, record, inv)
+
+    db.add(ComplaintTimeline(
+        complaint_id=record.id,
+        event_type="submitted",
+        old_status=None,
+        new_status="New",
+        actor=c_name,
+        note=f"Citizen report submitted ({COMPLAINT_CATEGORIES[cat]['label']}). Verification token issued.",
+    ))
+    if cluster and cluster.common_incident_alert:
+        db.add(ComplaintTimeline(
+            complaint_id=record.id,
+            event_type="clustered",
+            old_status="New",
+            new_status="New",
+            actor="Clustering Engine",
+            note=cluster.alert_message,
+        ))
+
+    notif_res = notification_dispatcher.dispatch_event(
+        db=db,
+        complaint=record,
+        event_name="received",
+        summary_text=(
+            f"We received your water issue report ({comp_code}: {COMPLAINT_CATEGORIES[cat]['label']}). "
+            f"Use ID {comp_code} and verification code {verif_pin} (or your phone/email) to track progress."
+        ),
+        extra={"priority": record.priority},
+    )
+
+    db.commit()
+    db.refresh(record)
+
+    return {
+        "status": "submitted",
+        "complaint_code": record.complaint_code,
+        "verification_code": verif_pin,
+        "complaint_status": record.status,
+        "priority": record.priority,
+        "cluster_alert": cluster.alert_message if (cluster and cluster.common_incident_alert) else None,
+        "notification": notif_res,
+        "message": "Your water complaint has been registered. Save your Complaint ID and Verification Code for tracking.",
+    }
+
+
+@app.get("/api/public/complaints/track")
+def track_public_complaint(
+    request: Request,
+    complaint_code: str = Query(...),
+    verification_code: Optional[str] = Query(default=None),
+    contact: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    """Allows citizens to securely track their complaint using Complaint ID + verification PIN or matching phone/email."""
+    client_ip = request.client.host if request.client else "unknown"
+    allowed, retry_after = public_track_limiter.check(client_ip)
+    if not allowed:
+        raise HTTPException(status_code=429, detail=f"Too many tracking requests. Retry after {retry_after}s.")
+
+    code = complaint_code.strip().upper()
+    c = db.query(CitizenComplaint).filter(CitizenComplaint.complaint_code == code).first()
+    if not c:
+        raise HTTPException(status_code=404, detail="Complaint ID not found.")
+    if not verify_citizen_access(c, verification_code=verification_code, contact_verify=contact):
+        raise HTTPException(
+            status_code=403,
+            detail="Verification failed. Enter the 6-character Verification Code or the phone/email used when submitting.",
+        )
+
+    return serialize_complaint_public(db, c)
+
+
+@app.get("/api/admin/complaints")
+def list_admin_complaints(
+    category: Optional[str] = Query(default=None),
+    status_filter: Optional[str] = Query(default=None, alias="status"),
+    priority: Optional[str] = Query(default=None),
+    date_from: Optional[str] = Query(default=None),
+    date_to: Optional[str] = Query(default=None),
+    search: Optional[str] = Query(default=None),
+    cluster_id: Optional[int] = Query(default=None),
+    user: dict = Depends(require_roles("Authority", "Field Engineer")),
+    db: Session = Depends(get_db),
+):
+    """Authenticated administrator & engineer endpoint listing citizen complaints, KPI counts, and active clusters."""
+    all_rows = db.query(CitizenComplaint).order_by(CitizenComplaint.priority_score.desc(), CitizenComplaint.id.desc()).all()
+
+    summary = {
+        "total": len(all_rows),
+        "new": sum(1 for r in all_rows if r.status == "New"),
+        "high_priority": sum(1 for r in all_rows if r.priority == "High" and r.status not in ("Resolved", "Closed")),
+        "under_investigation": sum(1 for r in all_rows if r.status == "Under Investigation"),
+        "assigned": sum(1 for r in all_rows if r.status in ("Assigned", "Work in Progress", "Awaiting Verification")),
+        "resolved": sum(1 for r in all_rows if r.status in ("Resolved", "Closed")),
+    }
+
+    filtered = all_rows
+    if category and category != "All":
+        filtered = [r for r in filtered if r.category == category]
+    if status_filter and status_filter != "All":
+        filtered = [r for r in filtered if r.status == status_filter]
+    if priority and priority != "All":
+        filtered = [r for r in filtered if r.priority == priority]
+    if cluster_id is not None:
+        filtered = [r for r in filtered if r.cluster_id == cluster_id]
+    if date_from:
+        filtered = [r for r in filtered if r.created_at and r.created_at.strftime("%Y-%m-%d") >= date_from]
+    if date_to:
+        filtered = [r for r in filtered if r.created_at and r.created_at.strftime("%Y-%m-%d") <= date_to]
+    if search and search.strip():
+        q_l = search.strip().lower()
+        filtered = [
+            r for r in filtered
+            if q_l in (r.complaint_code or "").lower()
+            or q_l in (r.description or "").lower()
+            or q_l in (r.address_text or "").lower()
+            or q_l in (r.contact_name or "").lower()
+        ]
+
+    clusters = db.query(ComplaintCluster).order_by(ComplaintCluster.id.desc()).all()
+    return {
+        "summary": summary,
+        "complaints": [serialize_complaint_admin(db, c, include_investigation=False) for c in filtered],
+        "clusters": [
+            {
+                "id": cl.id,
+                "cluster_code": cl.cluster_code,
+                "category": cl.category,
+                "category_label": COMPLAINT_CATEGORIES.get(cl.category, {}).get("label", cl.category),
+                "center_lat": cl.center_lat,
+                "center_lon": cl.center_lon,
+                "complaint_count": cl.complaint_count,
+                "affected_households_total": cl.affected_households_total,
+                "common_incident_alert": cl.common_incident_alert,
+                "alert_message": cl.alert_message,
+                "priority": cl.priority,
+                "linked_incident_id": cl.linked_incident_id,
+                "status": cl.status,
+                "last_report_at": cl.last_report_at.isoformat() if cl.last_report_at else None,
+            }
+            for cl in clusters
+        ],
+    }
+
+
+@app.get("/api/admin/complaints/clusters")
+def list_complaint_clusters(
+    user: dict = Depends(require_roles("Authority", "Field Engineer")),
+    db: Session = Depends(get_db),
+):
+    clusters = db.query(ComplaintCluster).order_by(ComplaintCluster.id.desc()).all()
+    return [
+        {
+            "id": cl.id,
+            "cluster_code": cl.cluster_code,
+            "category": cl.category,
+            "center_lat": cl.center_lat,
+            "center_lon": cl.center_lon,
+            "complaint_count": cl.complaint_count,
+            "affected_households_total": cl.affected_households_total,
+            "common_incident_alert": cl.common_incident_alert,
+            "alert_message": cl.alert_message,
+            "priority": cl.priority,
+            "linked_incident_id": cl.linked_incident_id,
+            "status": cl.status,
+        }
+        for cl in clusters
+    ]
+
+
+@app.get("/api/admin/complaints/{complaint_id}")
+def get_admin_complaint_detail(
+    complaint_id: int,
+    user: dict = Depends(require_roles("Authority", "Field Engineer")),
+    db: Session = Depends(get_db),
+):
+    c = db.query(CitizenComplaint).filter(CitizenComplaint.id == complaint_id).first()
+    if not c:
+        raise HTTPException(status_code=404, detail="Complaint not found.")
+
+    data = serialize_complaint_admin(db, c, include_investigation=True)
+    # Include nearby complaints within 750m
+    nearby = []
+    for peer in db.query(CitizenComplaint).filter(CitizenComplaint.id != c.id).all():
+        d_m = haversine_m(c.latitude, c.longitude, peer.latitude, peer.longitude)
+        if d_m <= 750.0:
+            nearby.append({
+                "id": peer.id,
+                "complaint_code": peer.complaint_code,
+                "category": peer.category,
+                "category_label": COMPLAINT_CATEGORIES.get(peer.category, {}).get("label", peer.category),
+                "status": peer.status,
+                "priority": peer.priority,
+                "latitude": peer.latitude,
+                "longitude": peer.longitude,
+                "distance_m": round(d_m, 1),
+                "cluster_id": peer.cluster_id,
+                "created_at": peer.created_at.isoformat() if peer.created_at else None,
+            })
+    nearby.sort(key=lambda x: x["distance_m"])
+    data["nearby_complaints"] = nearby
+    return data
+
+
+@app.get("/api/admin/complaints/{complaint_id}/photo")
+def get_admin_complaint_photo(
+    complaint_id: int,
+    request: Request,
+    token: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    """Serves uploaded citizen complaint photograph only to authenticated operators/engineers."""
+    tok = extract_bearer_token(request) or token
+    if not tok:
+        raise HTTPException(status_code=401, detail="Authentication token required to view complaint attachments.")
+    payload = decode_access_token(tok)
+    if str(payload.get("role") or "").lower() not in {"authority", "field engineer"}:
+        raise HTTPException(status_code=403, detail="Insufficient permissions.")
+
+    c = db.query(CitizenComplaint).filter(CitizenComplaint.id == complaint_id).first()
+    if not c or not c.photo_path:
+        raise HTTPException(status_code=404, detail="Complaint photograph not found.")
+    p = Path(c.photo_path).resolve()
+    uploads_root = (UPLOADS_DIR / "complaints").resolve()
+    if uploads_root not in p.parents or not p.exists():
+        raise HTTPException(status_code=404, detail="Attachment missing on storage.")
+    return FileResponse(p)
+
+
+@app.post("/api/admin/complaints/{complaint_id}/investigate")
+def investigate_complaint_endpoint(
+    complaint_id: int,
+    user: dict = Depends(require_roles("Authority")),
+    db: Session = Depends(get_db),
+):
+    """Executes fresh hydraulic & topological investigation against the active .inp model, sensors, and baseline."""
+    c = db.query(CitizenComplaint).filter(CitizenComplaint.id == complaint_id).first()
+    if not c:
+        raise HTTPException(status_code=404, detail="Complaint not found.")
+
+    _sync_active_network_for_complaints(db)
+    facilities_recs = _ensure_network_facilities(db)
+    inv = investigate_complaint_hydraulics(
+        db=db,
+        engine_instance=engine_instance,
+        complaint=c,
+        monitoring_state=monitoring_state,
+        custom_facilities=_facilities_to_dicts(facilities_recs),
+    )
+    c.investigation_json = json.dumps(inv)
+    c.candidate_components_json = json.dumps({
+        "top_junctions": [j["node_id"] for j in inv.get("candidate_junctions", [])[:3]],
+        "top_pipes": [p["pipe_id"] for p in inv.get("candidate_pipes", [])[:4]],
+        "top_valves": [v["valve_id"] for v in inv.get("relevant_valves", [])[:4]],
+        "corridor_nodes": inv.get("hydraulic_corridor_nodes", []),
+    })
+    old_status = c.status
+    if c.status == "New":
+        c.status = "Under Investigation"
+    c.updated_at = datetime.now(timezone.utc)
+    recompute_clusters_and_priority(db, c, inv)
+
+    db.add(ComplaintTimeline(
+        complaint_id=c.id,
+        event_type="investigation",
+        old_status=old_status,
+        new_status=c.status,
+        actor=user.get("name", "Authority Operator"),
+        note=f"Hydraulic investigation run. {inv.get('diagnostic_summary', '')}",
+    ))
+    if old_status == "New":
+        notification_dispatcher.dispatch_event(
+            db, c, "investigation_started",
+            f"Engineering investigation started for your complaint {c.complaint_code}.",
+        )
+    db.commit()
+    db.refresh(c)
+    return serialize_complaint_admin(db, c, include_investigation=True)
+
+
+@app.patch("/api/admin/complaints/{complaint_id}/status")
+def update_complaint_status(
+    complaint_id: int,
+    req: ComplaintStatusUpdateRequest,
+    user: dict = Depends(require_roles("Authority", "Field Engineer")),
+    db: Session = Depends(get_db),
+):
+    c = db.query(CitizenComplaint).filter(CitizenComplaint.id == complaint_id).first()
+    if not c:
+        raise HTTPException(status_code=404, detail="Complaint not found.")
+    if req.status not in VALID_COMPLAINT_STATUSES:
+        raise HTTPException(status_code=422, detail=f"Invalid status '{req.status}'. Valid: {VALID_COMPLAINT_STATUSES}")
+
+    old_s = c.status
+    now_dt = datetime.now(timezone.utc)
+    c.status = req.status
+    c.updated_at = now_dt
+    if req.operator_findings:
+        c.operator_notes = req.operator_findings
+    if req.status == "Resolved" and not c.resolved_at:
+        c.resolved_at = now_dt
+    elif req.status == "Closed":
+        c.closed_at = now_dt
+        if not c.resolved_at:
+            c.resolved_at = now_dt
+
+    db.add(ComplaintTimeline(
+        complaint_id=c.id,
+        event_type="status_change",
+        old_status=old_s,
+        new_status=req.status,
+        actor=user.get("name", "Operator"),
+        note=req.note or f"Status updated from {old_s} to {req.status}.",
+    ))
+
+    if req.status == "Under Investigation" and old_s == "New":
+        notification_dispatcher.dispatch_event(db, c, "investigation_started", f"Investigation started on complaint {c.complaint_code}.")
+    elif req.status in ("Resolved", "Closed") and old_s not in ("Resolved", "Closed"):
+        notification_dispatcher.dispatch_event(
+            db, c, "resolved",
+            f"Your complaint {c.complaint_code} is marked {req.status}. {c.resolution_summary or req.note or ''}".strip(),
+        )
+
+    db.commit()
+    db.refresh(c)
+    return serialize_complaint_admin(db, c, include_investigation=True)
+
+
+@app.post("/api/admin/complaints/{complaint_id}/notes")
+def add_complaint_investigation_notes(
+    complaint_id: int,
+    req: ComplaintNoteRequest,
+    user: dict = Depends(require_roles("Authority", "Field Engineer")),
+    db: Session = Depends(get_db),
+):
+    c = db.query(CitizenComplaint).filter(CitizenComplaint.id == complaint_id).first()
+    if not c:
+        raise HTTPException(status_code=404, detail="Complaint not found.")
+    now_dt = datetime.now(timezone.utc)
+    c.operator_notes = (req.operator_findings or req.note).strip()
+    c.updated_at = now_dt
+
+    # Reflect operator-confirmed findings inside investigation snapshot too
+    if c.investigation_json:
+        try:
+            inv = json.loads(c.investigation_json)
+            inv["operator_confirmed"] = c.operator_notes
+            c.investigation_json = json.dumps(inv)
+        except Exception:
+            pass
+
+    db.add(ComplaintTimeline(
+        complaint_id=c.id,
+        event_type="note_added",
+        old_status=c.status,
+        new_status=c.status,
+        actor=user.get("name", "Operator"),
+        note=req.note.strip(),
+    ))
+    db.commit()
+    db.refresh(c)
+    return serialize_complaint_admin(db, c, include_investigation=True)
+
+
+@app.post("/api/admin/complaints/{complaint_id}/create-incident")
+def create_or_link_incident_from_complaint(
+    complaint_id: int,
+    req: ComplaintCreateIncidentRequest = ComplaintCreateIncidentRequest(),
+    user: dict = Depends(require_roles("Authority")),
+    db: Session = Depends(get_db),
+):
+    """Creates an Incident from operator-verified complaint investigation, or links to cluster's existing open incident to avoid duplicates."""
+    c = db.query(CitizenComplaint).filter(CitizenComplaint.id == complaint_id).first()
+    if not c:
+        raise HTTPException(status_code=404, detail="Complaint not found.")
+
+    cluster = db.query(ComplaintCluster).filter(ComplaintCluster.id == c.cluster_id).first() if c.cluster_id else None
+    if cluster and cluster.linked_incident_id:
+        existing_inc = db.query(Incident).filter(Incident.id == cluster.linked_incident_id).first()
+        if existing_inc and existing_inc.status != "Closed":
+            c.incident_id = existing_inc.id
+            db.add(ComplaintTimeline(
+                complaint_id=c.id,
+                event_type="incident_linked",
+                old_status=c.status,
+                new_status=c.status,
+                actor=user.get("name", "Authority Operator"),
+                note=f"Linked to existing cluster incident {existing_inc.incident_code} (prevented duplicate incident).",
+            ))
+            db.commit()
+            return {"created": False, "incident_id": existing_inc.id, "incident_code": existing_inc.incident_code, "complaint": serialize_complaint_admin(db, c, True)}
+
+    if c.incident_id:
+        existing_inc = db.query(Incident).filter(Incident.id == c.incident_id).first()
+        if existing_inc:
+            return {"created": False, "incident_id": existing_inc.id, "incident_code": existing_inc.incident_code, "complaint": serialize_complaint_admin(db, c, True)}
+
+    cand_pipe = (req.suspected_pipe or "").strip()
+    if not cand_pipe and c.candidate_components_json:
+        try:
+            cand_pipes = json.loads(c.candidate_components_json).get("top_pipes") or []
+            cand_pipe = cand_pipes[0] if cand_pipes else ""
+        except Exception:
+            cand_pipe = ""
+    if not cand_pipe:
+        if engine_instance.active_wn and engine_instance.active_wn.pipe_name_list:
+            cand_pipe = engine_instance.active_wn.pipe_name_list[0]
+        else:
+            cand_pipe = "UNASSIGNED"
+
+    sev = req.severity or ("Critical" if c.priority == "High" else c.priority)
+    prio_lvl, p_score = engine_instance.calculate_incident_priority(
+        critical_facility_impact=1 if c.priority == "High" else 0,
+        affected_population=max(50, (c.affected_households_est or 1) * 40),
+        burst_severity=0.02 if c.category == "leakage_burst" else 0.01,
+        supply_disruption=20.0,
+        urgency=8.5 if c.priority == "High" else 5.0,
+    )
+    inc_code = f"INC-{int(datetime.now(timezone.utc).timestamp()) % 100000}-{secrets.randbelow(90) + 10}"
+    inc = Incident(
+        incident_code=inc_code,
+        network_id=c.network_id or engine_instance.active_network_id,
+        suspected_pipe=cand_pipe,
+        location_desc=c.address_text or f"Reported near ({c.latitude:.5f}, {c.longitude:.5f})",
+        severity=sev,
+        priority=prio_lvl,
+        priority_score=p_score,
+        status="Reported",
+        recommended_action=req.notes or f"Operator-initiated investigation from citizen complaint {c.complaint_code} (suspected candidate: {cand_pipe}).",
+    )
+    db.add(inc)
+    db.flush()
+
+    c.incident_id = inc.id
+    if c.status == "New":
+        c.status = "Under Investigation"
+    c.updated_at = datetime.now(timezone.utc)
+
+    if cluster:
+        cluster.linked_incident_id = inc.id
+        for peer in db.query(CitizenComplaint).filter(CitizenComplaint.cluster_id == cluster.id, CitizenComplaint.id != c.id).all():
+            if not peer.incident_id:
+                peer.incident_id = inc.id
+                db.add(ComplaintTimeline(
+                    complaint_id=peer.id,
+                    event_type="incident_linked",
+                    old_status=peer.status,
+                    new_status=peer.status,
+                    actor=user.get("name", "Authority Operator"),
+                    note=f"Grouped into cluster incident {inc.incident_code}.",
+                ))
+
+    db.add(ComplaintTimeline(
+        complaint_id=c.id,
+        event_type="incident_created",
+        old_status=c.status,
+        new_status=c.status,
+        actor=user.get("name", "Authority Operator"),
+        note=f"Incident {inc.incident_code} created for candidate pipe {cand_pipe}.",
+    ))
+    db.commit()
+    db.refresh(inc)
+    db.refresh(c)
+    return {"created": True, "incident_id": inc.id, "incident_code": inc.incident_code, "complaint": serialize_complaint_admin(db, c, True)}
+
+
+@app.post("/api/admin/complaints/{complaint_id}/create-work-order")
+@app.post("/api/admin/complaints/{complaint_id}/assign")
+def assign_engineer_and_work_order_from_complaint(
+    complaint_id: int,
+    req: ComplaintCreateWorkOrderRequest,
+    user: dict = Depends(require_roles("Authority")),
+    db: Session = Depends(get_db),
+):
+    """Assigns a field engineer and creates (or updates) a Work Order linked to the complaint & incident."""
+    c = db.query(CitizenComplaint).filter(CitizenComplaint.id == complaint_id).first()
+    if not c:
+        raise HTTPException(status_code=404, detail="Complaint not found.")
+
+    eng_id = req.engineer_id
+    if not eng_id:
+        first_eng = db.query(Engineer).first()
+        if not first_eng:
+            first_eng = Engineer(name="Sarah Connor", email="s.connor@water.gov", phone="+1-555-0101", status="Available", specialty="Valves & Hydraulics")
+            db.add(first_eng)
+            db.flush()
+        eng_id = first_eng.id
+    eng = db.query(Engineer).filter(Engineer.id == eng_id).first()
+    if not eng:
+        raise HTTPException(status_code=404, detail="Engineer not found.")
+
+    if not c.incident_id:
+        inc_res = create_or_link_incident_from_complaint(
+            complaint_id=complaint_id,
+            req=ComplaintCreateIncidentRequest(suspected_pipe=req.suspected_pipe),
+            user=user,
+            db=db,
+        )
+        inc_id = inc_res["incident_id"]
+    else:
+        inc_id = c.incident_id
+
+    cand_pipe = (req.suspected_pipe or "").strip()
+    susc_dict = {}
+    if c.candidate_components_json:
+        try:
+            susc_dict = json.loads(c.candidate_components_json)
+        except Exception:
+            susc_dict = {}
+    if not cand_pipe:
+        cand_pipes = susc_dict.get("top_pipes") or []
+        cand_pipe = cand_pipes[0] if cand_pipes else "UNASSIGNED"
+
+    now_dt = datetime.now(timezone.utc)
+    instructions = (req.investigation_instructions or "").strip() or (
+        f"Inspect citizen-reported {COMPLAINT_CATEGORIES.get(c.category, {}).get('label', c.category)} near {c.address_text or f'{c.latitude:.5f},{c.longitude:.5f}'}. "
+        f"Verify candidate components {susc_dict.get('top_pipes', [])} and valves {susc_dict.get('top_valves', [])}."
+    )
+
+    wo_code = f"WO-{int(now_dt.timestamp()) % 100000}-{secrets.randbelow(90) + 10}"
+    wo = WorkOrder(
+        order_code=wo_code,
+        incident_id=inc_id,
+        complaint_id=c.id,
+        engineer_id=eng.id,
+        suspected_pipe=cand_pipe,
+        location_desc=c.address_text or f"Lat {c.latitude:.5f}, Lon {c.longitude:.5f}",
+        suspected_components_json=json.dumps(susc_dict) if susc_dict else None,
+        investigation_instructions=instructions,
+        priority=req.priority or c.priority,
+        status="Assigned",
+        notes=instructions,
+        assigned_at=now_dt,
+    )
+    db.add(wo)
+    db.flush()
+
+    eng.status = "On Duty"
+    inc = db.query(Incident).filter(Incident.id == inc_id).first()
+    if inc:
+        inc.status = "Dispatched"
+
+    old_status = c.status
+    c.work_order_id = wo.id
+    c.assigned_engineer_id = eng.id
+    c.status = "Assigned"
+    c.updated_at = now_dt
+
+    db.add(ComplaintTimeline(
+        complaint_id=c.id,
+        event_type="engineer_assigned",
+        old_status=old_status,
+        new_status="Assigned",
+        actor=user.get("name", "Authority Operator"),
+        note=f"Work Order {wo.order_code} assigned to {eng.name} ({eng.specialty}). Instructions: {instructions}",
+    ))
+
+    notif_res = notification_dispatcher.dispatch_event(
+        db=db,
+        complaint=c,
+        event_name="engineer_assigned",
+        summary_text=f"Field engineer {eng.name} has been assigned to investigate your complaint {c.complaint_code} (Work Order {wo.order_code}).",
+        extra={"work_order_code": wo.order_code},
+    )
+    db.commit()
+    db.refresh(wo)
+    db.refresh(c)
+
+    return {
+        "work_order": _serialize_work_order(db, wo),
+        "complaint": serialize_complaint_admin(db, c, include_investigation=True),
+        "notification": notif_res,
+    }
+
+
+@app.post("/api/admin/complaints/{complaint_id}/close")
+def close_complaint_after_verification(
+    complaint_id: int,
+    req: ComplaintCloseRequest,
+    user: dict = Depends(require_roles("Authority")),
+    db: Session = Depends(get_db),
+):
+    """Closes a complaint after verification, optionally executing hydraulic recovery simulation."""
+    c = db.query(CitizenComplaint).filter(CitizenComplaint.id == complaint_id).first()
+    if not c:
+        raise HTTPException(status_code=404, detail="Complaint not found.")
+
+    recovery_out = None
+    if req.verify_recovery and c.incident_id and engine_instance.active_wn:
+        inc = db.query(Incident).filter(Incident.id == c.incident_id).first()
+        if inc:
+            res = engine_instance.verify_network_recovery(
+                incident_id=inc.id,
+                repaired_pipe=inc.suspected_pipe,
+            )
+            recovery_out = res
+            db.add(RecoveryResult(
+                incident_id=inc.id,
+                status=res["status"],
+                pressure_recovery_pct=res["pressure_recovery_pct"],
+                demand_recovery_pct=res["demand_recovery_pct"],
+                facility_recovery_status=res["facility_recovery_status"],
+                operator_approved=True,
+                operator_notes=f"Verified during closure of {c.complaint_code}: {req.resolution_summary}",
+            ))
+            inc.status = "Closed"
+
+    now_dt = datetime.now(timezone.utc)
+    old_s = c.status
+    c.status = "Closed"
+    c.resolution_summary = req.resolution_summary.strip()
+    if req.operator_findings:
+        c.operator_notes = req.operator_findings.strip()
+    c.resolved_at = c.resolved_at or now_dt
+    c.closed_at = now_dt
+    c.updated_at = now_dt
+
+    if c.work_order_id:
+        wo = db.query(WorkOrder).filter(WorkOrder.id == c.work_order_id).first()
+        if wo:
+            wo.status = "Closed"
+            wo.completed_at = wo.completed_at or now_dt
+            if wo.engineer:
+                wo.engineer.status = "Available"
+
+    db.add(ComplaintTimeline(
+        complaint_id=c.id,
+        event_type="closed",
+        old_status=old_s,
+        new_status="Closed",
+        actor=user.get("name", "Authority Operator"),
+        note=f"Complaint closed after verification. Resolution: {c.resolution_summary}",
+    ))
+
+    notif_res = notification_dispatcher.dispatch_event(
+        db=db,
+        complaint=c,
+        event_name="resolved",
+        summary_text=f"Your complaint {c.complaint_code} has been verified and closed. Summary: {c.resolution_summary}",
+    )
+    db.commit()
+    db.refresh(c)
+
+    return {
+        "complaint": serialize_complaint_admin(db, c, include_investigation=True),
+        "recovery_verification": recovery_out,
+        "notification": notif_res,
+    }

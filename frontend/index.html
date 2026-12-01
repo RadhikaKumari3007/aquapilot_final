@@ -92,6 +92,11 @@
 
       <div class="login-footer-info">
         <small class="text-muted">AquaPilot Intelligent Water Distribution Management System &bull; Secure Role-Based Access</small>
+        <div style="margin-top:10px; padding-top:10px; border-top:1px solid #e2e8f0;">
+          <a href="citizen.html" target="_blank" style="display:inline-flex; align-items:center; gap:6px; color:#0284c7; font-weight:700; font-size:13px; text-decoration:none;">
+            💧 Citizen? Report or Track a Water Problem (Public Portal) &rarr;
+          </a>
+        </div>
       </div>
     </div>
   </div>
@@ -130,6 +135,10 @@
         </button>
         <button class="nav-item" data-section="incidents">
           <span class="nav-icon">🚨</span> Incidents
+        </button>
+        <button class="nav-item" data-section="complaints">
+          <span class="nav-icon">📢</span> Citizen Complaints
+          <span class="badge badge-critical" id="navComplaintsBadge" style="display:none; margin-left:auto; font-size:10px;">0</span>
         </button>
         <button class="nav-item" data-section="engineers">
           <span class="nav-icon">👷</span> Engineers
@@ -982,6 +991,233 @@
           </div>
         </section>
 
+        <!-- SECTION 6B: CITIZEN COMPLAINTS -->
+        <section id="section-complaints" class="view-section">
+          <div class="section-header" style="display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:10px;">
+            <div>
+              <h2>Citizen Complaints &amp; Hydraulic Investigation</h2>
+              <p class="subtitle">Public-reported water issues mapped to the active EPANET network, clustered by proximity &amp; hydraulic zone, and investigated with real sensors and topology.</p>
+            </div>
+            <div style="display:flex; gap:8px;">
+              <a href="citizen.html" target="_blank" class="btn btn-sm btn-outline">🌐 Open Public Citizen Portal</a>
+              <button class="btn btn-sm btn-primary" id="refreshComplaintsBtn">🔄 Refresh Complaints</button>
+            </div>
+          </div>
+
+          <div class="metric-grid" style="grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); margin-bottom:16px;">
+            <div class="metric-card">
+              <span class="metric-title">Total Complaints</span>
+              <div class="metric-value text-blue" id="cmpKpiTotal">0</div>
+            </div>
+            <div class="metric-card">
+              <span class="metric-title">New</span>
+              <div class="metric-value text-amber" id="cmpKpiNew">0</div>
+            </div>
+            <div class="metric-card">
+              <span class="metric-title">High Priority</span>
+              <div class="metric-value text-red" id="cmpKpiHigh">0</div>
+            </div>
+            <div class="metric-card">
+              <span class="metric-title">Under Investigation</span>
+              <div class="metric-value text-blue" id="cmpKpiInvestigating">0</div>
+            </div>
+            <div class="metric-card">
+              <span class="metric-title">Assigned / Active</span>
+              <div class="metric-value" id="cmpKpiAssigned">0</div>
+            </div>
+            <div class="metric-card">
+              <span class="metric-title">Resolved / Closed</span>
+              <div class="metric-value text-green" id="cmpKpiResolved">0</div>
+            </div>
+          </div>
+
+          <div id="complaintsClusterAlertsBar" class="mb-3" style="display:none;"></div>
+
+          <!-- Filters -->
+          <div class="action-bar mb-3" style="flex-wrap:wrap; gap:8px;">
+            <select id="cmpFilterCategory" class="form-control form-control-sm" style="width:200px;">
+              <option value="All">All Categories</option>
+              <option value="leakage_burst">Leakage / Burst</option>
+              <option value="low_pressure">Low Pressure</option>
+              <option value="no_water">No Water Supply</option>
+              <option value="intermittent_supply">Intermittent Supply</option>
+              <option value="water_quality">Water Quality / Discoloured</option>
+              <option value="other">Other</option>
+            </select>
+            <select id="cmpFilterStatus" class="form-control form-control-sm" style="width:170px;">
+              <option value="All">All Statuses</option>
+              <option value="New">New</option>
+              <option value="Under Investigation">Under Investigation</option>
+              <option value="Assigned">Assigned</option>
+              <option value="Work in Progress">Work in Progress</option>
+              <option value="Awaiting Verification">Awaiting Verification</option>
+              <option value="Resolved">Resolved</option>
+              <option value="Closed">Closed</option>
+            </select>
+            <select id="cmpFilterPriority" class="form-control form-control-sm" style="width:140px;">
+              <option value="All">All Priorities</option>
+              <option value="High">High</option>
+              <option value="Medium">Medium</option>
+              <option value="Normal">Normal</option>
+            </select>
+            <input type="date" id="cmpFilterDateFrom" class="form-control form-control-sm" style="width:140px;" title="From Date">
+            <input type="date" id="cmpFilterDateTo" class="form-control form-control-sm" style="width:140px;" title="To Date">
+            <input type="text" id="cmpFilterSearch" class="form-control form-control-sm" style="flex:1; min-width:170px;" placeholder="Search ID, address, citizen, description...">
+          </div>
+
+          <!-- GIS Map + Queue -->
+          <div class="panel-row" style="align-items:stretch;">
+            <div class="panel half-panel" style="min-width:320px;">
+              <div class="panel-header">
+                <h3>Citizen Complaints Queue</h3>
+                <span class="text-muted small" id="cmpListCountLabel">0 matching complaints</span>
+              </div>
+              <div class="panel-body">
+                <div class="table-container" style="max-height:380px; overflow-y:auto;">
+                  <table class="data-table" id="complaintsTable">
+                    <thead>
+                      <tr>
+                        <th>ID</th>
+                        <th>Category &amp; Address</th>
+                        <th>Priority</th>
+                        <th>Status</th>
+                        <th>Households</th>
+                        <th>Action</th>
+                      </tr>
+                    </thead>
+                    <tbody id="complaintsTableBody">
+                      <tr><td colspan="6" class="text-center text-muted">No citizen complaints recorded yet.</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <div class="panel half-panel" style="min-width:320px;">
+              <div class="panel-header">
+                <h3>Complaints &amp; Network GIS Investigation Map</h3>
+                <span class="badge badge-info">Synced with Active .inp</span>
+              </div>
+              <div class="panel-body p-0" style="position:relative;">
+                <div id="complaintsGisMap" class="map-container map-container-compact" style="min-height:380px;">
+                  <div class="map-placeholder"><p>Citizen complaints and active water network layers will render here.</p></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Detailed Complaint Investigation Panel -->
+          <div class="panel mt-4" id="complaintDetailPanel" style="display:none;">
+            <div class="panel-header" style="flex-wrap:wrap; gap:8px;">
+              <div>
+                <h3 id="cmpDetailTitle">Complaint Detail</h3>
+                <span class="text-muted small" id="cmpDetailSubtitle">--</span>
+              </div>
+              <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <span class="badge badge-info" id="cmpDetailStatusBadge">--</span>
+                <span class="badge badge-warning" id="cmpDetailPriorityBadge">--</span>
+                <button class="btn btn-sm btn-primary" id="runComplaintInvestigationBtn">🔬 Run Hydraulic Investigation</button>
+              </div>
+            </div>
+            <div class="panel-body">
+              <div id="cmpDetailLimitationBanner" class="map-integrity-banner mb-3" style="display:none; border-radius:6px;"></div>
+
+              <div class="panel-row" style="flex-wrap:wrap;">
+                <!-- Column 1: Citizen-Reported Evidence & Photo & Nearby Complaints -->
+                <div class="card half-panel" style="min-width:300px; background:#f8fafc;">
+                  <h4 style="margin-top:0;">1. Citizen-Reported Information</h4>
+                  <div class="small" style="line-height:1.6;">
+                    <div><strong>Category:</strong> <span id="cmpDetailCategory">--</span></div>
+                    <div><strong>Description:</strong> <span id="cmpDetailDesc">--</span></div>
+                    <div><strong>Submitted Location:</strong> <span id="cmpDetailLocation">--</span></div>
+                    <div><strong>Submitted At / Started:</strong> <span id="cmpDetailTimes">--</span></div>
+                    <div><strong>Households Impacted:</strong> <span id="cmpDetailHouseholds">--</span></div>
+                    <div><strong>Contact Details:</strong> <span id="cmpDetailContact">--</span></div>
+                  </div>
+                  <div id="cmpDetailPhotoContainer" class="mt-2" style="display:none;">
+                    <strong class="small">Submitted Photograph:</strong><br>
+                    <img id="cmpDetailPhotoImg" src="" alt="Citizen Complaint Attachment" style="max-width:100%; max-height:200px; border-radius:8px; border:1px solid #cbd5e1; margin-top:6px;">
+                  </div>
+                  <div class="mt-3">
+                    <strong class="small">Nearby Complaints (&le; 750 m):</strong>
+                    <div id="cmpDetailNearbyList" class="small text-muted mt-1">None in radius.</div>
+                  </div>
+                </div>
+
+                <!-- Column 2: Hydraulic Evidence & Candidate Network Components -->
+                <div class="card half-panel" style="min-width:300px; background:#ffffff;">
+                  <h4 style="margin-top:0;">2. Hydraulic Investigation &amp; Network Evidence</h4>
+                  <div id="cmpInvestigationDiagnosticBox" class="small mb-2" style="padding:8px 10px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:6px; color:#1e3a8a;">
+                    Click "Run Hydraulic Investigation" to trace topological paths, sensors, and baseline comparisons.
+                  </div>
+                  <div class="small mb-2"><strong>Nearby Candidate Pipes (Suspected — Not Confirmed):</strong></div>
+                  <div class="table-container mb-2" style="max-height:175px; overflow-y:auto;">
+                    <table class="data-table">
+                      <thead>
+                        <tr><th>Pipe</th><th>Dist</th><th>In Corridor</th><th>Dia / Flow</th><th>Inspect</th></tr>
+                      </thead>
+                      <tbody id="cmpCandidatePipesBody"></tbody>
+                    </table>
+                  </div>
+                  <div class="small mb-1"><strong>Candidate Junctions, Relevant Valves &amp; Critical Facilities:</strong></div>
+                  <div id="cmpCandidateNodesValves" class="small text-muted mb-2">--</div>
+                  <div class="small mb-1"><strong>Sensor Readings vs Baseline Comparison:</strong></div>
+                  <div id="cmpSensorBaselineBox" class="small text-muted">--</div>
+                </div>
+              </div>
+
+              <!-- Operator Action, Incident Creation, Work Order Dispatch & Closure -->
+              <div class="card mt-3" style="background:#f8fafc;">
+                <h4 style="margin-top:0;">3. Operator Investigation, Dispatch &amp; Verification Workflow</h4>
+                <div class="panel-row" style="flex-wrap:wrap; gap:12px;">
+                  <div style="flex:1; min-width:260px;">
+                    <label class="form-label">Update Status &amp; Operator Confirmed Findings</label>
+                    <div style="display:flex; gap:6px; margin-bottom:6px;">
+                      <select id="cmpUpdateStatusSelect" class="form-control form-control-sm">
+                        <option value="New">New</option>
+                        <option value="Under Investigation">Under Investigation</option>
+                        <option value="Assigned">Assigned</option>
+                        <option value="Work in Progress">Work in Progress</option>
+                        <option value="Awaiting Verification">Awaiting Verification</option>
+                        <option value="Resolved">Resolved</option>
+                        <option value="Closed">Closed</option>
+                      </select>
+                      <button class="btn btn-sm btn-outline" id="cmpSaveStatusBtn">Save Status</button>
+                    </div>
+                    <textarea id="cmpOperatorNotesInput" class="form-control form-control-sm" rows="2" placeholder="Record confirmed findings or investigation notes..."></textarea>
+                    <button class="btn btn-sm btn-secondary mt-1" id="cmpSaveNotesBtn">💾 Save Investigation Notes</button>
+                  </div>
+
+                  <div style="flex:1; min-width:260px;">
+                    <label class="form-label">Incident &amp; Field Engineer Dispatch</label>
+                    <div style="display:flex; gap:6px; margin-bottom:6px;">
+                      <select id="cmpCandidatePipeSelect" class="form-control form-control-sm" title="Select candidate pipe for incident/work order"></select>
+                      <button class="btn btn-sm btn-danger" id="cmpCreateIncidentBtn">🚨 Create / Link Incident</button>
+                    </div>
+                    <div style="display:flex; gap:6px; margin-bottom:6px;">
+                      <select id="cmpAssignEngineerSelect" class="form-control form-control-sm"></select>
+                      <button class="btn btn-sm btn-primary" id="cmpAssignEngineerBtn">👷 Assign &amp; Dispatch WO</button>
+                    </div>
+                    <input type="text" id="cmpWorkOrderInstructions" class="form-control form-control-sm" placeholder="Field inspection instructions for engineer...">
+                  </div>
+
+                  <div style="flex:1; min-width:260px;">
+                    <label class="form-label">Resolution &amp; Closure After Verification</label>
+                    <textarea id="cmpResolutionSummaryInput" class="form-control form-control-sm" rows="2" placeholder="Resolution summary after repair verification..."></textarea>
+                    <div style="display:flex; gap:8px; align-items:center; justify-content:space-between; margin-top:6px;">
+                      <label class="small" style="display:flex; align-items:center; gap:5px; margin:0;">
+                        <input type="checkbox" id="cmpVerifyRecoveryChk"> Run hydraulic recovery check
+                      </label>
+                      <button class="btn btn-sm btn-success" id="cmpCloseComplaintBtn">✅ Verify &amp; Close</button>
+                    </div>
+                  </div>
+                </div>
+                <div id="cmpDetailTimelineBox" class="mt-3 small" style="border-top:1px solid #cbd5e1; padding-top:8px;"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
         <!-- SECTION 7: ENGINEERS & FIELD REPAIRS -->
         <section id="section-engineers" class="view-section">
           <div class="section-header">
@@ -1298,6 +1534,6 @@
   </div>
 
   <!-- Custom App JS -->
-  <script src="app.js?v=20261201_dec1"></script></script></script>
+  <script src="app.js?v=20261201_dec2"></script>
 </body>
 </html>

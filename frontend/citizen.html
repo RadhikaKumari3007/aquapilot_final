@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+  <title>AquaPilot Citizen Connect – Report a Water Problem</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+  <style>
+    :root {
+      --bg: #f1f5f9;
+      --surface: #ffffff;
+      --border: #cbd5e1;
+      --text: #0f172a;
+      --muted: #64748b;
+      --primary: #0284c7;
+      --primary-dark: #0369a1;
+      --success: #059669;
+      --warning: #d97706;
+      --danger: #dc2626;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .citizen-header {
+      background: linear-gradient(135deg, #0c4a6e 0%, #0284c7 100%);
+      color: #ffffff;
+      padding: 18px 24px;
+      box-shadow: 0 2px 10px rgba(15, 23, 42, 0.15);
+    }
+    .citizen-header-inner {
+      max-width: 1180px;
+      margin: 0 auto;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    .brand-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand-icon {
+      width: 42px;
+      height: 42px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.16);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 22px;
+    }
+    .brand-row h1 { margin: 0; font-size: 20px; font-weight: 700; }
+    .brand-row p { margin: 2px 0 0 0; font-size: 12.5px; opacity: 0.9; }
+    .header-tabs {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    .tab-btn {
+      border: 1px solid rgba(255, 255, 255, 0.35);
+      background: rgba(255, 255, 255, 0.12);
+      color: #fff;
+      padding: 8px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      background: #ffffff;
+      color: #0369a1;
+      border-color: #ffffff;
+    }
+    .portal-container {
+      max-width: 1180px;
+      margin: 22px auto;
+      padding: 0 18px 40px 18px;
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1.05fr 0.95fr;
+      gap: 20px;
+      align-items: start;
+    }
+    @media (max-width: 920px) {
+      .grid-2 { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 20px;
+      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
+    }
+    .card h2 {
+      margin: 0 0 6px 0;
+      font-size: 17px;
+      color: var(--text);
+    }
+    .subtext {
+      color: var(--muted);
+      font-size: 13px;
+      margin: 0 0 16px 0;
+    }
+    .form-group { margin-bottom: 14px; }
+    .form-label {
+      display: block;
+      font-size: 12.5px;
+      font-weight: 600;
+      margin-bottom: 5px;
+      color: #334155;
+    }
+    .form-control {
+      width: 100%;
+      padding: 9px 11px;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      font-size: 13.5px;
+      font-family: inherit;
+      background: #fff;
+    }
+    .form-control:focus {
+      outline: none;
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px rgba(2, 132, 199, 0.14);
+    }
+    .row-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 9px 15px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover { background: var(--primary-dark); }
+    .btn-outline { background: #fff; color: #334155; border-color: var(--border); }
+    .btn-outline:hover { background: #f8fafc; }
+    .btn-success { background: var(--success); color: #fff; }
+    .btn-block { width: 100%; }
+    .citizen-map {
+      width: 100%;
+      height: 360px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      overflow: hidden;
+    }
+    .search-results {
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      background: #fff;
+      margin-top: 6px;
+      max-height: 160px;
+      overflow-y: auto;
+    }
+    .search-item {
+      padding: 8px 10px;
+      font-size: 12.5px;
+      cursor: pointer;
+      border-bottom: 1px solid #f1f5f9;
+    }
+    .search-item:hover { background: #f0f9ff; }
+    .receipt-box {
+      background: #ecfdf5;
+      border: 1px solid #6ee7b7;
+      border-radius: 10px;
+      padding: 16px;
+      margin-top: 14px;
+    }
+    .code-pill {
+      display: inline-block;
+      background: #0f172a;
+      color: #fff;
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-family: monospace;
+      font-size: 14px;
+      font-weight: 700;
+    }
+    .badge {
+      display: inline-block;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 700;
+    }
+    .badge-high { background: #fee2e2; color: #b91c1c; }
+    .badge-medium { background: #fef3c7; color: #b45309; }
+    .badge-normal { background: #e0f2fe; color: #0369a1; }
+    .badge-status { background: #e0e7ff; color: #3730a3; }
+    .timeline-list {
+      list-style: none;
+      padding: 0;
+      margin: 12px 0 0 0;
+    }
+    .timeline-list li {
+      border-left: 3px solid var(--primary);
+      padding: 6px 0 10px 12px;
+      margin-left: 6px;
+      font-size: 13px;
+    }
+    .alert-error {
+      background: #fef2f2;
+      border: 1px solid #fecaca;
+      color: #b91c1c;
+      padding: 10px 12px;
+      border-radius: 8px;
+      font-size: 13px;
+      margin-bottom: 12px;
+    }
+    .photo-preview {
+      max-width: 100%;
+      max-height: 180px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      margin-top: 8px;
+      display: none;
+    }
+    .stepper {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin: 12px 0;
+    }
+    .step-chip {
+      padding: 4px 9px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      border: 1px solid #cbd5e1;
+      color: #64748b;
+      background: #f8fafc;
+    }
+    .step-chip.done { background: #dcfce7; border-color: #86efac; color: #166534; font-weight: 600; }
+    .step-chip.active { background: #0284c7; border-color: #0284c7; color: #fff; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <header class="citizen-header">
+    <div class="citizen-header-inner">
+      <div class="brand-row">
+        <div class="brand-icon">💧</div>
+        <div>
+          <h1>AquaPilot Citizen Connect – Report a Water Problem</h1>
+          <p id="citizenServiceAreaText">Municipal Public Water Service Portal</p>
+        </div>
+      </div>
+      <div class="header-tabs">
+        <button type="button" class="tab-btn active" id="tabSubmitReportBtn">📝 Report Water Problem</button>
+        <button type="button" class="tab-btn" id="tabTrackStatusBtn">🔍 Track Complaint Status</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="portal-container">
+    <!-- TAB 1: SUBMIT COMPLAINT -->
+    <section id="citizenSubmitSection">
+      <div class="grid-2">
+        <div class="card">
+          <h2>Report a Water Supply or Pipeline Issue</h2>
+          <p class="subtext">Submit details directly to the Municipal Water Operations team. After submission, you will receive a unique Complaint ID and Verification Code.</p>
+
+          <div id="submitErrorBox" class="alert-error" style="display:none;"></div>
+
+          <form id="citizenComplaintForm">
+            <div class="form-group">
+              <label class="form-label" for="cmpCategory">Complaint Category *</label>
+              <select id="cmpCategory" class="form-control" required>
+                <option value="leakage_burst">Pipeline leakage or visible water burst</option>
+                <option value="low_pressure">Low water pressure at household taps</option>
+                <option value="no_water">No water supply</option>
+                <option value="intermittent_supply">Intermittent water supply</option>
+                <option value="water_quality">Water quality or discoloured water</option>
+                <option value="other">Other water-related problems</option>
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="cmpDescription">Description of the Problem *</label>
+              <textarea id="cmpDescription" class="form-control" rows="3" placeholder="Describe what you observe (e.g., water gushing near kerb, very weak tap flow on upper floor, muddy water since morning)..." required minlength="5" maxlength="2000"></textarea>
+            </div>
+
+            <div class="row-2">
+              <div class="form-group">
+                <label class="form-label" for="cmpStartedAt">Approximate Time Issue Started</label>
+                <input type="datetime-local" id="cmpStartedAt" class="form-control">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="cmpScope">Affected Households *</label>
+                <select id="cmpScope" class="form-control">
+                  <option value="single">Single household only</option>
+                  <option value="multiple">Multiple households / street block</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-group" id="cmpHouseholdsCountGroup" style="display:none;">
+              <label class="form-label" for="cmpHouseholdsEst">Estimated Number of Affected Households</label>
+              <input type="number" id="cmpHouseholdsEst" class="form-control" value="5" min="2" max="5000">
+            </div>
+
+            <div class="row-2">
+              <div class="form-group">
+                <label class="form-label" for="cmpLat">Latitude *</label>
+                <input type="number" step="0.000001" id="cmpLat" class="form-control" required>
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="cmpLon">Longitude *</label>
+                <input type="number" step="0.000001" id="cmpLon" class="form-control" required>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="cmpAddress">Street Address / Landmark</label>
+              <input type="text" id="cmpAddress" class="form-control" placeholder="House no., street name, cross road, or landmark">
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="cmpPhoto">Optional Photograph (JPG, PNG, or WEBP, max 5 MB)</label>
+              <input type="file" id="cmpPhoto" class="form-control" accept=".jpg,.jpeg,.png,.webp">
+              <img id="cmpPhotoPreview" class="photo-preview" alt="Selected issue preview">
+            </div>
+
+            <div class="row-2">
+              <div class="form-group">
+                <label class="form-label" for="cmpContactName">Your Name *</label>
+                <input type="text" id="cmpContactName" class="form-control" placeholder="Full name" required minlength="2">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="cmpContactPhone">Phone Number (for updates)</label>
+                <input type="tel" id="cmpContactPhone" class="form-control" placeholder="+91 98xxxxxxxx">
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="cmpContactEmail">Email Address (for follow-up)</label>
+              <input type="email" id="cmpContactEmail" class="form-control" placeholder="you@example.com">
+              <small style="color:var(--muted); font-size:11.5px;">Provide at least a phone number or email address so you can receive status updates and verify complaint tracking.</small>
+            </div>
+
+            <button type="submit" class="btn btn-primary btn-block" id="submitCitizenComplaintBtn">
+              💧 Submit Water Problem Report
+            </button>
+          </form>
+
+          <div id="complaintReceiptBox" class="receipt-box" style="display:none;">
+            <h3 style="margin:0 0 8px 0; color:#065f46;">✅ Complaint Registered Successfully</h3>
+            <p style="margin:0 0 8px 0; font-size:13px;">Please save both identifiers below to check repair progress at any time:</p>
+            <div style="display:flex; gap:12px; flex-wrap:wrap; margin-bottom:10px;">
+              <div><strong>Complaint ID:</strong> <span class="code-pill" id="receiptCode">--</span></div>
+              <div><strong>Verification Code:</strong> <span class="code-pill" id="receiptPin">--</span></div>
+            </div>
+            <div style="font-size:12.5px; color:#064e3b;" id="receiptNotificationSummary"></div>
+            <button type="button" class="btn btn-success btn-sm" style="margin-top:10px;" id="goTrackReceiptBtn">
+              🔍 Track This Complaint Now
+            </button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Pin Issue Location on Map</h2>
+          <p class="subtext">Search an address, click anywhere on the street map, or drag the blue pin to mark the exact location.</p>
+
+          <div style="display:flex; gap:8px; margin-bottom:10px; flex-wrap:wrap;">
+            <input type="text" id="citizenAddrSearchInput" class="form-control" style="flex:1; min-width:180px;" placeholder="Search street, locality, landmark...">
+            <button type="button" class="btn btn-outline" id="citizenAddrSearchBtn">🔍 Search</button>
+            <button type="button" class="btn btn-outline" id="citizenUseGpsBtn">📍 Use My GPS</button>
+          </div>
+          <div id="citizenAddrResults" class="search-results" style="display:none;"></div>
+
+          <div id="citizenMap" class="citizen-map" style="margin-top:10px;"></div>
+          <p style="margin:8px 0 0 0; font-size:12px; color:var(--muted);">
+            🔒 Privacy note: Public portal collects only your incident coordinates, description, and contact information. Municipal hydraulic schematics remain restricted to authorized operators.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: TRACK COMPLAINT -->
+    <section id="citizenTrackSection" style="display:none;">
+      <div class="card" style="max-width:860px; margin:0 auto;">
+        <h2>Track Your Water Complaint</h2>
+        <p class="subtext">Enter your Complaint ID along with your 6-character Verification Code OR the phone/email used during submission.</p>
+
+        <div id="trackErrorBox" class="alert-error" style="display:none;"></div>
+
+        <form id="citizenTrackForm" style="display:grid; grid-template-columns:1fr 1fr 1fr auto; gap:10px; align-items:end;">
+          <div>
+            <label class="form-label" for="trackComplaintCode">Complaint ID *</label>
+            <input type="text" id="trackComplaintCode" class="form-control" placeholder="e.g. CMP-20261201-A1B2C3" required>
+          </div>
+          <div>
+            <label class="form-label" for="trackVerificationCode">Verification Code</label>
+            <input type="text" id="trackVerificationCode" class="form-control" placeholder="6-char PIN">
+          </div>
+          <div>
+            <label class="form-label" for="trackContactVerify">OR Phone / Email</label>
+            <input type="text" id="trackContactVerify" class="form-control" placeholder="Registered phone or email">
+          </div>
+          <button type="submit" class="btn btn-primary" id="trackSearchBtn">Check Status</button>
+        </form>
+
+        <div id="trackResultCard" style="display:none; margin-top:20px; border-top:1px solid #e2e8f0; padding-top:16px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+            <div>
+              <strong style="font-size:16px;" id="trkTitle">--</strong>
+              <div style="font-size:12.5px; color:var(--muted);" id="trkMeta">--</div>
+            </div>
+            <div style="display:flex; gap:6px; align-items:center;">
+              <span class="badge badge-status" id="trkStatusBadge">--</span>
+              <span class="badge badge-normal" id="trkPriorityBadge">--</span>
+            </div>
+          </div>
+
+          <div class="stepper" id="trkStepper"></div>
+
+          <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:12px; font-size:13px; margin-top:8px;">
+            <div><strong>Reported Description:</strong> <span id="trkDesc">--</span></div>
+            <div style="margin-top:4px;"><strong>Location:</strong> <span id="trkLocation">--</span></div>
+            <div style="margin-top:4px;"><strong>Engineer Assignment:</strong> <span id="trkEngineer">--</span></div>
+            <div style="margin-top:4px; color:#065f46;" id="trkResolutionRow"><strong>Resolution Summary:</strong> <span id="trkResolution">--</span></div>
+          </div>
+
+          <h4 style="margin:14px 0 6px 0; font-size:14px;">Progress Timeline</h4>
+          <ul class="timeline-list" id="trkTimeline"></ul>
+
+          <h4 style="margin:14px 0 6px 0; font-size:14px;">Notification Delivery Log</h4>
+          <div id="trkNotifications" style="font-size:12.5px; color:#334155;"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="citizen.js?v=20261201_c1"></script>
+</body>
+</html>
